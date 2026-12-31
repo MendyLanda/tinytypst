@@ -1,0 +1,6 @@
+[package]
+name = "tinyres"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Registry for data the host loads on demand."

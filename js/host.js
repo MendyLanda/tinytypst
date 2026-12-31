@@ -1,0 +1,202 @@
+// The JavaScript side of the engine: memory access, plugins and PDF images.
+// Works in browsers, workers, Node, Deno and Bun.
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// Typst reports traps with the wording of its interpreter, engines each have
+// their own. These cover V8, SpiderMonkey and JavaScriptCore.
+const TRAPS = [
+  [/unreachable/i, 'wasm `unreachable` instruction executed'],
+  [/(memory|bounds).*(access|memory)|index out of bounds/i, 'out of bounds memory access'],
+  [/table|undefined element/i, 'undefined element: out of bounds table access'],
+  [/div.*zero|zero.*div/i, 'integer divide by zero'],
+  [/overflow.*div|div.*(overflow|result)|integer overflow/i, 'integer overflow'],
+  [/signature|indirect/i, 'indirect call type mismatch'],
+  [/unrepresentable|trunc|conversion/i, 'invalid conversion to integer'],
+  [/stack|recursion/i, 'call stack exhausted'],
+];
+
+function trapMessage(error) {
+  const text = String(error?.message ?? error);
+  for (const [pattern, message] of TRAPS) if (pattern.test(text)) return message;
+  return text;
+}
+
+const PROTOCOL = [
+  'wasm_minimal_protocol_send_result_to_host',
+  'wasm_minimal_protocol_write_args_to_buffer',
+];
+
+function slots() {
+  const items = [];
+  return {
+    add: (item) => items.push(item) - 1,
+    get: (id) => items[id],
+    // Ids are never reused, only the contents are released.
+    free: (id) => (items[id] = undefined),
+  };
+}
+
+/** Instantiates the engine and provides typed access to its exports. */
+export async function instantiateEngine(module) {
+  const modules = slots();
+  const instances = slots();
+  const compiled = new Map(); // Contents of plugin -> module
+  const pending = []; // Modules that are too large to compile synchronously
+  let pdf; // Exports of the module for PDF images
+  let out = new Uint8Array();
+  let error = '';
+  let wasm;
+
+  const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
+  const pluginMemory = (id) => instances.get(id).exports.memory;
+  const inBounds = (id, offset, len) => {
+    const { buffer } = pluginMemory(id);
+    return offset + len <= buffer.byteLength ? new Uint8Array(buffer, offset, len) : null;
+  };
+  const key = (data) => {
+    // A cheap key is fine because contents are compared on lookup.
+    let h = data.length;
+    for (let i = 0; i < data.length; i += 1 + (data.length >> 10)) h = (h * 31 + data[i]) | 0;
+    return h;
+  };
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const lookup = (data) => compiled.get(key(data))?.find((e) => same(e.data, data));
+  const remember = (data, module) => {
+    const k = key(data);
+    compiled.set(k, [...(compiled.get(k) ?? []), { data, module }]);
+  };
+
+  const imports = {
+    wasm_compile(ptr, len) {
+      const view = bytes(ptr, len);
+      const known = lookup(view);
+      if (known?.error) return (error = known.error), -1;
+      if (known) return modules.add(known.module);
+      const data = view.slice();
+      try {
+        const module = new WebAssembly.Module(data);
+        remember(data, module);
+        return modules.add(module);
+      } catch (e) {
+        if (e instanceof WebAssembly.CompileError) return (error = e.message), -1;
+        // Browsers limit the size for synchronous compilation on the main
+        // thread, which is reported with a different kind of error.
+        pending.push(data);
+        return -2;
+      }
+    },
+    wasm_instantiate(id) {
+      const object = {};
+      for (const { module: from, name } of WebAssembly.Module.imports(modules.get(id))) {
+        const index = from === 'typst_env' ? PROTOCOL.indexOf(name) : -1;
+        if (index >= 0) {
+          (object[from] ??= {})[name] = (a, b) => wasm.wasm_callback(index, a, b);
+        }
+      }
+      try {
+        return instances.add(new WebAssembly.Instance(modules.get(id), object));
+      } catch (e) {
+        error = e instanceof WebAssembly.RuntimeError ? trapMessage(e) : e.message;
+        return -1;
+      }
+    },
+    wasm_call(id, name, len, args, n, result) {
+      try {
+        const func = instances.get(id).exports[decoder.decode(bytes(name, len))];
+        const code = func(...new Int32Array(wasm.memory.buffer, args, n));
+        new DataView(wasm.memory.buffer).setInt32(result, code, true);
+        return 0;
+      } catch (e) {
+        error = trapMessage(e);
+        return -1;
+      }
+    },
+    wasm_mem_size: (id) => pluginMemory(id).buffer.byteLength / 65536,
+    wasm_mem_grow(id, delta) {
+      try {
+        pluginMemory(id).grow(delta);
+        return 0;
+      } catch {
+        return -1;
+      }
+    },
+    wasm_mem_read(id, offset, ptr, len) {
+      const source = inBounds(id, offset >>> 0, len >>> 0);
+      if (!source) return -1;
+      bytes(ptr, len).set(source);
+      return 0;
+    },
+    wasm_mem_write(id, offset, ptr, len) {
+      const target = inBounds(id, offset >>> 0, len >>> 0);
+      if (!target) return -1;
+      target.set(bytes(ptr, len));
+      return 0;
+    },
+    wasm_free: (kind, id) => void (kind ? instances : modules).free(id),
+    wasm_error: () => (out = encoder.encode(error)).length,
+    take_output: (ptr) => bytes(ptr, out.length).set(out),
+
+    /** Only in the build for the test suite. */
+    panicked(ptr, len) {
+      throw new Error(`panic: ${decoder.decode(bytes(ptr, len))}`);
+    },
+
+    pdf_open(ptr, len) {
+      if (!pdf) return -3;
+      const target = pdf.alloc(len);
+      new Uint8Array(pdf.memory.buffer, target, len).set(bytes(ptr, len));
+      return pdf.open(target, len);
+    },
+    pdf_info(id, page, ptr) {
+      const count = pdf.page_count(id);
+      let result;
+      if (page === -1) result = [count, pdf.has_ocgs(id)];
+      else if (page >>> 0 < count) result = [pdf.width(id, page), pdf.height(id, page)];
+      else return -1;
+      new Float32Array(wasm.memory.buffer, ptr, 2).set(result);
+      return 0;
+    },
+    pdf_svg(id, page) {
+      const len = pdf.convert(id, page);
+      out = new Uint8Array(pdf.memory.buffer, pdf.output(), len).slice();
+      return len;
+    },
+  };
+
+  wasm = (await WebAssembly.instantiate(module, { tiny: imports })).exports;
+
+  /** Copy data into the engine, which takes ownership of it. */
+  const pass = (data) => {
+    if (typeof data === 'string') data = encoder.encode(data);
+    const ptr = wasm.alloc(data.length);
+    bytes(ptr, data.length).set(data);
+    return [ptr, data.length];
+  };
+  const read = (len) => decoder.decode(bytes(wasm.output(), len >>> 0));
+
+  return {
+    wasm,
+    pass,
+    read,
+    json: (len) => JSON.parse(read(len)),
+    provide: (name, data) => wasm.provide(...pass(name), ...pass(data)),
+    async setPdfModule(module) {
+      pdf = (await WebAssembly.instantiate(module, {})).exports;
+    },
+    /** Finish compiling plugins that were too large to do it synchronously. */
+    async compilePending() {
+      await Promise.all(
+        pending.splice(0).map(async (data) => {
+          try {
+            remember(data, await WebAssembly.compile(data));
+          } catch (e) {
+            const k = key(data);
+            compiled.set(k, [...(compiled.get(k) ?? []), { data, error: e.message }]);
+          }
+        }),
+      );
+    },
+  };
+}

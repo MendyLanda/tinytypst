@@ -1,0 +1,34 @@
+[workspace]
+members = ["crates/*"]
+exclude = ["vendor"]
+resolver = "2"
+
+[workspace.dependencies]
+typst = { path = "vendor/typst/crates/typst" }
+typst-eval = { path = "vendor/typst/crates/typst-eval" }
+typst-html = { path = "vendor/typst/crates/typst-html" }
+typst-layout = { path = "vendor/typst/crates/typst-layout" }
+typst-library = { path = "vendor/typst/crates/typst-library" }
+typst-pdf = { path = "vendor/typst/crates/typst-pdf" }
+typst-svg = { path = "vendor/typst/crates/typst-svg" }
+typst-utils = { path = "vendor/typst/crates/typst-utils" }
+
+[patch.crates-io]
+hypher = { path = "vendor/crates-io/hypher" }
+hayagriva = { path = "vendor/crates-io/hayagriva" }
+moxcms = { path = "vendor/crates-io/moxcms" }
+wasmi = { path = "crates/wasmi-shim" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# For iterating: builds much faster, behaves the same.
+[profile.quick]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true

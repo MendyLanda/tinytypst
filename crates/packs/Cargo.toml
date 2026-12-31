@@ -1,0 +1,17 @@
+[package]
+name = "packs"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+suite = ["dep:typst-dev-assets"]
+
+[dependencies]
+icu_provider = "2.2.0"
+icu_segmenter = { version = "2.2.0", features = ["datagen", "lstm", "compiled_data"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+ciborium = "0.2.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst-dev-assets = { git = "https://github.com/typst/typst-dev-assets", tag = "v0.15.1", optional = true }
+typst-library = { workspace = true, features = ["hayro"] }

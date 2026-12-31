@@ -1,0 +1,15 @@
+[package]
+name = "tinytypst-pdfimage"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hayro = { version = "0.7.1", default-features = false }
+hayro-svg = { version = "0.7.0", default-features = false }
+hayro-syntax = "0.7.2"
+typst-assets = "0.15.1"

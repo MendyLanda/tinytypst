@@ -1,0 +1,631 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2e3e30d..206dcd8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -25,6 +25,8 @@ typst-ide = { path = "crates/typst-ide", version = "0.15.1" }
+ typst-kit = { path = "crates/typst-kit", version = "0.15.1", default-features = false }
+ typst-layout = { path = "crates/typst-layout", version = "0.15.1" }
+ typst-library = { path = "crates/typst-library", version = "0.15.1" }
++tinyres = { path = "../../crates/res" }
++postcard = { version = "1", default-features = false, features = ["alloc"] }
+ typst-macros = { path = "crates/typst-macros", version = "0.15.1" }
+ typst-pdf = { path = "crates/typst-pdf", version = "0.15.1" }
+ typst-realize = { path = "crates/typst-realize", version = "0.15.1" }
+diff --git a/crates/typst-layout/Cargo.toml b/crates/typst-layout/Cargo.toml
+index 079b11c..2061557 100644
+--- a/crates/typst-layout/Cargo.toml
++++ b/crates/typst-layout/Cargo.toml
+@@ -13,6 +13,8 @@ keywords = { workspace = true }
+ readme = { workspace = true }
+ 
+ [dependencies]
++tinyres = { workspace = true }
++postcard = { workspace = true }
+ typst-assets = { workspace = true }
+ typst-library = { workspace = true }
+ typst-macros = { workspace = true }
+diff --git a/crates/typst-layout/src/inline/linebreak.rs b/crates/typst-layout/src/inline/linebreak.rs
+index 8d6e81e..ea486a2 100644
+--- a/crates/typst-layout/src/inline/linebreak.rs
++++ b/crates/typst-layout/src/inline/linebreak.rs
+@@ -1,11 +1,13 @@
+ use std::ops::{Add, Sub};
+-use std::sync::LazyLock;
++use std::sync::{LazyLock, OnceLock};
+ 
+ use az::SaturatingAs;
+ use icu_properties::CodePointMapDataBorrowed;
+ use icu_properties::props::LineBreak;
++use icu_provider::prelude::*;
+ use icu_provider_blob::BlobDataProvider;
+ use icu_segmenter::options::LineBreakOptions;
++use icu_segmenter::provider::{LstmData, SegmenterLstmAutoV1};
+ use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
+ use typst_library::engine::Engine;
+ use typst_library::layout::{Abs, Em};
+@@ -35,8 +37,54 @@ const MIN_APPROX_RATIO: f64 = -0.5;
+ const BOUND_EPS: f64 = 1e-3;
+ 
+ /// The general line break segmenter.
+-static SEGMENTER: LazyLock<LineSegmenterBorrowed> =
+-    LazyLock::new(|| LineSegmenter::new_lstm(LineBreakOptions::default()));
++///
++/// This handles everything except for scripts that need the models below.
++static SEGMENTER: LazyLock<LineSegmenterBorrowed> = LazyLock::new(|| {
++    LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default())
++});
++
++/// The line break segmenter for text that contains Southeast Asian scripts
++/// that don't separate words with spaces.
++///
++/// Returns `None` while its models are not loaded yet.
++fn complex_segmenter() -> Option<LineSegmenterBorrowed<'static>> {
++    static COMPLEX: OnceLock<LineSegmenter> = OnceLock::new();
++    if let Some(segmenter) = COMPLEX.get() {
++        return Some(segmenter.as_borrowed());
++    }
++    let data = tinyres::get("lstm")?;
++    Some(
++        COMPLEX
++            .get_or_init(|| {
++                let mut segmenter = SEGMENTER.static_to_owned();
++                segmenter.load_lstm_unstable(&LstmProvider(data)).unwrap();
++                segmenter
++            })
++            .as_borrowed(),
++    )
++}
++
++/// Provides segmentation models from a postcard-encoded list of names and data.
++struct LstmProvider(&'static [u8]);
++
++impl DataProvider<SegmenterLstmAutoV1> for LstmProvider {
++    fn load(
++        &self,
++        req: DataRequest,
++    ) -> Result<DataResponse<SegmenterLstmAutoV1>, DataError> {
++        let models: Vec<(&str, LstmData<'static>)> =
++            postcard::from_bytes(self.0).unwrap();
++        let name = req.id.marker_attributes.as_str();
++        let (_, data) = models
++            .into_iter()
++            .find(|(key, _)| key.starts_with(name))
++            .ok_or_else(|| DataErrorKind::IdentifierNotFound.into_error())?;
++        Ok(DataResponse {
++            metadata: Default::default(),
++            payload: DataPayload::from_owned(data),
++        })
++    }
++}
+ 
+ /// The line break segmenter for Chinese/Japanese text.
+ ///
+@@ -702,6 +750,13 @@ fn breakpoints(p: &Preparation, mut f: impl FnMut(usize, Breakpoint)) {
+     let hyphenate = p.config.hyphenate != Some(false);
+     let segmenter = match p.config.lang {
+         Some(Lang::CHINESE | Lang::JAPANESE) => CJ_SEGMENTER.as_borrowed(),
++        // The scripts in question start at U+0E00, so this is cheap for others.
++        _ if text.chars().any(|c| {
++            c >= '\u{0E00}' && LINEBREAK_DATA.get(c) == LineBreak::ComplexContext
++        }) =>
++        {
++            complex_segmenter().unwrap_or(*SEGMENTER)
++        }
+         _ => *SEGMENTER,
+     };
+ 
+diff --git a/crates/typst-library/Cargo.toml b/crates/typst-library/Cargo.toml
+index 1bee141..93eb59f 100644
+--- a/crates/typst-library/Cargo.toml
++++ b/crates/typst-library/Cargo.toml
+@@ -12,7 +12,12 @@ categories = { workspace = true }
+ keywords = { workspace = true }
+ readme = { workspace = true }
+ 
++[features]
++# Handle PDF images in this module instead of asking the host.
++hayro = ["dep:hayro-syntax"]
++
+ [dependencies]
++tinyres = { workspace = true }
+ typst-assets = { workspace = true }
+ typst-macros = { workspace = true }
+ typst-syntax = { workspace = true }
+@@ -32,7 +37,7 @@ flate2 = { workspace = true }
+ fontdb = { workspace = true }
+ glidesort = { workspace = true }
+ hayagriva = { workspace = true }
+-hayro-syntax = { workspace = true }
++hayro-syntax = { workspace = true, optional = true }
+ icu_properties = { workspace = true }
+ image = { workspace = true }
+ indexmap = { workspace = true }
+@@ -62,7 +67,6 @@ syntect = { workspace = true }
+ time = { workspace = true }
+ toml = { workspace = true }
+ ttf-parser = { workspace = true }
+-two-face = { workspace = true }
+ typed-arena = { workspace = true }
+ unicode-math-class = { workspace = true }
+ unicode-normalization = { workspace = true }
+diff --git a/crates/typst-library/src/foundations/plugin.rs b/crates/typst-library/src/foundations/plugin.rs
+index 5e12e34..0bc1508 100644
+--- a/crates/typst-library/src/foundations/plugin.rs
++++ b/crates/typst-library/src/foundations/plugin.rs
+@@ -525,7 +525,8 @@ impl PluginInstance {
+     fn snapshot(&self) -> Snapshot {
+         let memory = self.memory();
+         let mem_pages = memory.size(&self.store);
+-        let mem_data = memory.data(&self.store).to_vec();
++        let mut mem_data = vec![0; mem_pages as usize * 65536];
++        memory.read(&self.store, 0, &mut mem_data).unwrap();
+         Snapshot { mem_pages, mem_data }
+     }
+ 
+@@ -540,8 +541,7 @@ impl PluginInstance {
+                 .unwrap();
+         }
+ 
+-        memory.data_mut(&mut self.store)[..snapshot.mem_data.len()]
+-            .copy_from_slice(&snapshot.mem_data);
++        memory.write(&mut self.store, 0, &snapshot.mem_data).unwrap();
+     }
+ 
+     /// Retrieves a handle to the plugin's main memory.
+diff --git a/crates/typst-library/src/model/bibliography.rs b/crates/typst-library/src/model/bibliography.rs
+index f318e3b..5cf6b07 100644
+--- a/crates/typst-library/src/model/bibliography.rs
++++ b/crates/typst-library/src/model/bibliography.rs
+@@ -2,7 +2,7 @@ use std::any::TypeId;
+ use std::fmt::{self, Debug, Formatter};
+ use std::num::NonZeroUsize;
+ use std::path::Path;
+-use std::sync::{Arc, LazyLock};
++use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+ 
+ use comemo::{Track, Tracked, TrackedMut};
+ use ecow::{EcoString, EcoVec, eco_format, eco_vec};
+@@ -503,7 +503,15 @@ fn format_biblatex_error(errors: Vec<BibLaTeXError>) -> LoadError {
+ 
+ /// A loaded CSL style.
+ #[derive(Debug, Clone, PartialEq, Hash)]
+-pub struct CslStyle(Arc<ManuallyHash<citationberg::IndependentStyle>>);
++pub struct CslStyle(CslStyleRepr);
++
++#[derive(Debug, Clone, PartialEq, Hash)]
++enum CslStyleRepr {
++    /// A built-in style. It is only loaded once it is used, because this is also
++    /// created for the default values of fields.
++    Archived(ArchivedStyle),
++    Custom(Arc<ManuallyHash<citationberg::IndependentStyle>>),
++}
+ 
+ impl CslStyle {
+     /// Load a CSL style from a data source.
+@@ -527,16 +535,8 @@ impl CslStyle {
+     }
+ 
+     /// Load a built-in CSL style.
+-    #[comemo::memoize]
+     pub fn from_archived(archived: ArchivedStyle) -> CslStyle {
+-        match archived.get() {
+-            citationberg::Style::Independent(style) => Self(Arc::new(ManuallyHash::new(
+-                style,
+-                typst_utils::hash128(&(TypeId::of::<ArchivedStyle>(), archived)),
+-            ))),
+-            // Ensured by `test_bibliography_load_builtin_styles`.
+-            _ => unreachable!("archive should not contain dependent styles"),
+-        }
++        Self(CslStyleRepr::Archived(archived))
+     }
+ 
+     /// Load a CSL style from file contents.
+@@ -545,10 +545,10 @@ impl CslStyle {
+         let text = bytes.as_str()?;
+         citationberg::IndependentStyle::from_xml(text)
+             .map(|style| {
+-                Self(Arc::new(ManuallyHash::new(
++                Self(CslStyleRepr::Custom(Arc::new(ManuallyHash::new(
+                     style,
+                     typst_utils::hash128(&(TypeId::of::<Bytes>(), bytes)),
+-                )))
++                ))))
+             })
+             .map_err(|err| {
+                 LoadError::text(ReportTextPos::None, "failed to load CSL style", err)
+@@ -557,8 +557,37 @@ impl CslStyle {
+ 
+     /// Get the underlying independent style.
+     pub fn get(&self) -> &citationberg::IndependentStyle {
+-        self.0.as_ref()
++        match &self.0 {
++            CslStyleRepr::Archived(archived) => load_archived(*archived),
++            CslStyleRepr::Custom(style) => style.as_ref(),
++        }
++    }
++}
++
++/// Get a built-in style, or a placeholder if it isn't loaded yet.
++fn load_archived(archived: ArchivedStyle) -> &'static citationberg::IndependentStyle {
++    type Cache = FxHashMap<ArchivedStyle, &'static citationberg::IndependentStyle>;
++    static LOADED: Mutex<Option<Cache>> = Mutex::new(None);
++    static PLACEHOLDER: LazyLock<citationberg::IndependentStyle> =
++        LazyLock::new(|| independent(ArchivedStyle::placeholder()));
++
++    fn independent(style: citationberg::Style) -> citationberg::IndependentStyle {
++        match style {
++            citationberg::Style::Independent(style) => style,
++            // Ensured by `test_bibliography_load_builtin_styles`.
++            _ => unreachable!("archive should not contain dependent styles"),
++        }
++    }
++
++    let mut loaded = LOADED.lock().unwrap();
++    let loaded = loaded.get_or_insert_default();
++    if let Some(style) = loaded.get(&archived) {
++        return style;
+     }
++    let Some(style) = archived.get() else { return &PLACEHOLDER };
++    let style = Box::leak(Box::new(independent(style)));
++    loaded.insert(archived, style);
++    style
+ }
+ 
+ /// Source for a CSL style.
+@@ -1028,8 +1057,13 @@ fn render<'a>(
+     bib: &PreparedBibliography<'a>,
+     offsets: &mut FxHashMap<Smart<&'a str>, usize>,
+ ) -> hayagriva::Rendered {
+-    static LOCALES: LazyLock<Vec<citationberg::Locale>> =
+-        LazyLock::new(hayagriva::archive::locales);
++    static LOCALES: OnceLock<Vec<citationberg::Locale>> = OnceLock::new();
++    let locales: &'static [citationberg::Locale] = match LOCALES.get() {
++        Some(locales) => locales,
++        None => hayagriva::archive::locales()
++            .map(|locales| LOCALES.get_or_init(|| locales).as_slice())
++            .unwrap_or_default(),
++    };
+ 
+     let database = &bib.elem.sources.derived;
+ 
+@@ -1062,7 +1096,7 @@ fn render<'a>(
+             items,
+             group.style.get(),
+             Some(locale),
+-            &LOCALES,
++            locales,
+             None,
+         ));
+     }
+@@ -1079,7 +1113,7 @@ fn render<'a>(
+                 vec![CitationItem::new(entry, None, None, true, None)],
+                 bib_style.get(),
+                 Some(locale.clone()),
+-                &LOCALES,
++                locales,
+                 None,
+             ));
+         }
+@@ -1088,7 +1122,7 @@ fn render<'a>(
+     let rendered = driver.finish(BibliographyRequest {
+         style: bib_style.get(),
+         locale: Some(locale),
+-        locale_files: &LOCALES,
++        locale_files: locales,
+     });
+ 
+     if let Some(offset) = offset
+diff --git a/crates/typst-library/src/text/raw.rs b/crates/typst-library/src/text/raw.rs
+index bc5a167..f3ff1a5 100644
+--- a/crates/typst-library/src/text/raw.rs
++++ b/crates/typst-library/src/text/raw.rs
+@@ -1,6 +1,6 @@
+ use std::cell::LazyCell;
+ use std::ops::Range;
+-use std::sync::{Arc, LazyLock};
++use std::sync::{Arc, LazyLock, OnceLock};
+ 
+ use comemo::Tracked;
+ use ecow::{EcoString, EcoVec};
+@@ -463,8 +463,9 @@ impl RawElem {
+ impl RawElem {
+     /// The supported language names and tags.
+     pub fn languages() -> Vec<(&'static str, Vec<&'static str>)> {
+-        RAW_SYNTAXES
+-            .syntaxes()
++        raw_syntaxes()
++            .map(|set| set.syntaxes())
++            .unwrap_or_default()
+             .iter()
+             .map(|syntax| {
+                 (
+@@ -580,7 +581,10 @@ impl Packed<RawElem> {
+                 .derived
+                 .iter()
+                 .map(|syntax| syntax.get())
+-                .chain(std::iter::once(&*RAW_SYNTAXES))
++                .chain(std::iter::once_with(raw_syntaxes).flatten().map(|set| {
++                    let set: &syntect::parsing::SyntaxSet = set;
++                    set
++                }))
+                 .find_map(|set| {
+                     set.find_syntax_by_token(&token).map(|syntax| (set, syntax))
+                 })
+@@ -1060,8 +1064,18 @@ fn align_tabs(text: &str, tab_size: usize) -> EcoString {
+ ///
+ /// Syntax set is generated from the syntaxes from the `bat` project
+ /// <https://github.com/sharkdp/bat/tree/master/assets/syntaxes>
+-pub static RAW_SYNTAXES: LazyLock<syntect::parsing::SyntaxSet> =
+-    LazyLock::new(two_face::syntax::extra_no_newlines);
++///
++/// Returns `None` while they are not loaded yet.
++pub fn raw_syntaxes() -> Option<&'static syntect::parsing::SyntaxSet> {
++    static SYNTAXES: OnceLock<syntect::parsing::SyntaxSet> = OnceLock::new();
++    if let Some(set) = SYNTAXES.get() {
++        return Some(set);
++    }
++    let data = tinyres::get("syntaxes")?;
++    Some(SYNTAXES.get_or_init(|| {
++        syntect::dumps::from_uncompressed_data(data).unwrap()
++    }))
++}
+ 
+ /// The default theme used for syntax highlighting.
+ pub static RAW_THEME: LazyLock<synt::Theme> = LazyLock::new(|| synt::Theme {
+diff --git a/crates/typst-library/src/visualize/image/mod.rs b/crates/typst-library/src/visualize/image/mod.rs
+index 6460ffe..0e63f36 100644
+--- a/crates/typst-library/src/visualize/image/mod.rs
++++ b/crates/typst-library/src/visualize/image/mod.rs
+@@ -1,5 +1,9 @@
+ //! Image handling.
+ 
++#[cfg(feature = "hayro")]
++mod pdf;
++#[cfg(not(feature = "hayro"))]
++#[path = "pdf_host.rs"]
+ mod pdf;
+ mod raster;
+ mod svg;
+@@ -15,6 +19,7 @@ use std::num::NonZeroUsize;
+ use std::sync::Arc;
+ 
+ use ecow::{EcoString, eco_format};
++#[cfg(feature = "hayro")]
+ use hayro_syntax::LoadPdfError;
+ use typst_syntax::{Spanned, VirtualPath};
+ use typst_utils::{LazyHash, NonZeroExt};
+@@ -30,6 +35,8 @@ use crate::loading::{DataSource, Load, Loaded};
+ use crate::model::Figurable;
+ use crate::text::{LocalName, Locale, families};
+ use crate::visualize::image::pdf::PdfDocument;
++#[cfg(not(feature = "hayro"))]
++use crate::visualize::image::pdf::LoadPdfError;
+ 
+ /// A raster or vector graphic.
+ ///
+@@ -289,7 +296,7 @@ impl Packed<ImageElem> {
+                 };
+ 
+                 // See https://github.com/LaurenzV/hayro/issues/141.
+-                if document.pdf().xref().has_optional_content_groups() {
++                if document.has_optional_content_groups() {
+                     engine.sink.warn(warning!(
+                         span,
+                         "PDF contains optional content groups";
+diff --git a/crates/typst-library/src/visualize/image/pdf.rs b/crates/typst-library/src/visualize/image/pdf.rs
+index 13e73de..e1032ce 100644
+--- a/crates/typst-library/src/visualize/image/pdf.rs
++++ b/crates/typst-library/src/visualize/image/pdf.rs
+@@ -30,6 +30,11 @@ impl PdfDocument {
+         &self.0.pdf
+     }
+ 
++    /// Whether the PDF has optional content groups.
++    pub fn has_optional_content_groups(&self) -> bool {
++        self.0.pdf.xref().has_optional_content_groups()
++    }
++
+     /// Return the number of pages in the PDF.
+     pub fn num_pages(&self) -> usize {
+         self.0.pdf.pages().len()
+diff --git a/crates/typst-library/src/visualize/image/pdf_host.rs b/crates/typst-library/src/visualize/image/pdf_host.rs
+new file mode 100644
+index 0000000..ea91984
+--- /dev/null
++++ b/crates/typst-library/src/visualize/image/pdf_host.rs
+@@ -0,0 +1,99 @@
++//! PDF images that are handled by the host. This has the same interface as
++//! `pdf.rs`, except for giving access to the parsed document.
++
++use std::hash::{Hash, Hasher};
++use std::sync::Arc;
++
++use crate::foundations::Bytes;
++
++/// Why a PDF could not be loaded.
++#[derive(Debug, Clone)]
++pub enum LoadPdfError {
++    Decryption(()),
++    Invalid,
++}
++
++/// A PDF document.
++#[derive(Clone, Hash)]
++pub struct PdfDocument(Arc<PdfDocumentInner>);
++
++struct PdfDocumentInner {
++    id: i32,
++    num_pages: usize,
++    has_ocgs: bool,
++    data: Bytes,
++}
++
++impl PdfDocument {
++    /// Loads a PDF document.
++    #[comemo::memoize]
++    #[typst_macros::time(name = "load pdf document")]
++    pub fn new(data: Bytes) -> Result<PdfDocument, LoadPdfError> {
++        let id = tinyres::pdf::open(&data).map_err(|err| match err {
++            tinyres::pdf::OpenError::Invalid => LoadPdfError::Invalid,
++            tinyres::pdf::OpenError::Encrypted => LoadPdfError::Decryption(()),
++        })?;
++        let (num_pages, has_ocgs) = tinyres::pdf::summary(id);
++        Ok(Self(Arc::new(PdfDocumentInner { id, num_pages, has_ocgs, data })))
++    }
++
++    /// Whether the PDF has optional content groups.
++    pub fn has_optional_content_groups(&self) -> bool {
++        self.0.has_ocgs
++    }
++
++    /// Return the number of pages in the PDF.
++    pub fn num_pages(&self) -> usize {
++        self.0.num_pages
++    }
++}
++
++impl Hash for PdfDocumentInner {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        self.data.hash(state);
++    }
++}
++
++/// A specific page of a PDF acting as an image.
++#[derive(Clone, Hash)]
++pub struct PdfImage(Arc<PdfImageInner>);
++
++struct PdfImageInner {
++    document: PdfDocument,
++    page_index: usize,
++    width: f32,
++    height: f32,
++}
++
++impl PdfImage {
++    /// Creates a new PDF image.
++    ///
++    /// Returns `None` if the page index is not valid.
++    #[comemo::memoize]
++    pub fn new(document: PdfDocument, page_index: usize) -> Option<PdfImage> {
++        let (width, height) = tinyres::pdf::dimensions(document.0.id, page_index)?;
++        Some(Self(Arc::new(PdfImageInner { document, page_index, width, height })))
++    }
++
++    /// Converts the page to SVG.
++    pub fn to_svg(&self) -> String {
++        tinyres::pdf::svg(self.0.document.0.id, self.0.page_index)
++    }
++
++    /// Returns the width of the image.
++    pub fn width(&self) -> f32 {
++        self.0.width
++    }
++
++    /// Returns the height of the image.
++    pub fn height(&self) -> f32 {
++        self.0.height
++    }
++}
++
++impl Hash for PdfImageInner {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        self.document.hash(state);
++        self.page_index.hash(state);
++    }
++}
+diff --git a/crates/typst-macros/src/util.rs b/crates/typst-macros/src/util.rs
+index 8061537..7cbe7bb 100644
+--- a/crates/typst-macros/src/util.rs
++++ b/crates/typst-macros/src/util.rs
+@@ -55,7 +55,9 @@ pub fn documentation(attrs: &[syn::Attribute]) -> String {
+         }
+     }
+ 
+-    doc.trim().into()
++    // Documentation is only used by IDE tooling, but takes up a lot of space.
++    let _ = doc;
++    String::new()
+ }
+ 
+ /// Whether an attribute list has a specified attribute.
+diff --git a/crates/typst-pdf/Cargo.toml b/crates/typst-pdf/Cargo.toml
+index d6507ce..2df6c7e 100644
+--- a/crates/typst-pdf/Cargo.toml
++++ b/crates/typst-pdf/Cargo.toml
+@@ -14,7 +14,7 @@ readme = { workspace = true }
+ 
+ [dependencies]
+ typst-assets = { workspace = true }
+-typst-library = { workspace = true }
++typst-library = { workspace = true, features = ["hayro"] }
+ typst-macros = { workspace = true }
+ typst-syntax = { workspace = true }
+ typst-timing = { workspace = true }
+diff --git a/crates/typst-render/Cargo.toml b/crates/typst-render/Cargo.toml
+index 347bec0..fbd2f23 100644
+--- a/crates/typst-render/Cargo.toml
++++ b/crates/typst-render/Cargo.toml
+@@ -15,7 +15,7 @@ readme = { workspace = true }
+ [dependencies]
+ typst-assets = { workspace = true }
+ typst-layout = { workspace = true }
+-typst-library = { workspace = true }
++typst-library = { workspace = true, features = ["hayro"] }
+ typst-macros = { workspace = true }
+ typst-timing = { workspace = true }
+ typst-utils = { workspace = true }
+diff --git a/crates/typst-svg/Cargo.toml b/crates/typst-svg/Cargo.toml
+index 785c981..93a0abb 100644
+--- a/crates/typst-svg/Cargo.toml
++++ b/crates/typst-svg/Cargo.toml
+@@ -12,6 +12,9 @@ categories = { workspace = true }
+ keywords = { workspace = true }
+ readme = { workspace = true }
+ 
++[features]
++hayro = ["dep:hayro", "dep:hayro-svg", "typst-library/hayro"]
++
+ [dependencies]
+ typst-assets = { workspace = true }
+ typst-layout = { workspace = true }
+@@ -23,8 +26,8 @@ base64 = { workspace = true }
+ comemo = { workspace = true }
+ ecow = { workspace = true }
+ flate2 = { workspace = true }
+-hayro = { workspace = true }
+-hayro-svg = { workspace = true }
++hayro = { workspace = true, optional = true }
++hayro-svg = { workspace = true, optional = true }
+ image = { workspace = true }
+ indexmap = { workspace = true }
+ itoa = { workspace = true }
+diff --git a/crates/typst-svg/src/image.rs b/crates/typst-svg/src/image.rs
+index 98138aa..2aa8e64 100644
+--- a/crates/typst-svg/src/image.rs
++++ b/crates/typst-svg/src/image.rs
+@@ -2,8 +2,11 @@ use std::sync::Arc;
+ 
+ use base64::Engine;
+ use ecow::{EcoString, eco_format};
++#[cfg(feature = "hayro")]
+ use hayro::hayro_interpret::InterpreterSettings;
++#[cfg(feature = "hayro")]
+ use hayro::hayro_interpret::font::{FontData, FontQuery, StandardFont};
++#[cfg(feature = "hayro")]
+ use hayro_svg::{RenderCache, SvgRenderSettings};
+ use image::{ImageEncoder, codecs::png::PngEncoder};
+ use typst_library::foundations::{Bytes, Smart};
+@@ -142,7 +145,13 @@ impl WebImage {
+     }
+ }
+ 
++#[cfg(not(feature = "hayro"))]
++fn pdf_to_svg(pdf: &PdfImage) -> String {
++    pdf.to_svg()
++}
++
+ // Keep this in sync with `typst-png`!
++#[cfg(feature = "hayro")]
+ fn pdf_to_svg(pdf: &PdfImage) -> String {
+     let select_standard_font = move |font: StandardFont| -> Option<(FontData, u32)> {
+         let bytes = match font {

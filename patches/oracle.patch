@@ -1,0 +1,142 @@
+diff --git a/tests/src/run.rs b/tests/src/run.rs
+index 9e0b80c..3875543 100644
+--- a/tests/src/run.rs
++++ b/tests/src/run.rs
+@@ -143,6 +143,7 @@ impl<'a> Runner<'a> {
+         // content. This result is cached, so calling compile below won't
+         // duplicate any work.
+         let evaluated = self.eval();
++        oracle::start(self.test, &self.world, &evaluated);
+         if self.test.attrs.parsed_stages().contains(TestStages::EVAL) {
+             // Enforce that `eval` tests produce empty content. Otherwise there
+             // might be code inside the content that will only be executed
+@@ -411,7 +412,9 @@ impl<'a> Runner<'a> {
+         &mut self,
+         evaluated: Warned<SourceResult<Content>>,
+     ) -> Option<D> {
+-        let Warned { output, warnings } = typst::compile::<D>(&self.world);
++        let compiled = typst::compile::<D>(&self.world);
++        oracle::compiled(self.test, &self.world, &compiled, D::target());
++        let Warned { output, warnings } = compiled;
+         let target = TestTarget::from(D::target());
+ 
+         let warnings = eval::deduplicate_with(warnings, &evaluated.warnings);
+@@ -474,6 +477,7 @@ impl<'a> Runner<'a> {
+     fn run_test<T: OutputType>(&mut self, doc: Option<&T::Doc>) -> Option<T::Live> {
+         let doc = doc?;
+         let live = T::make_live(self.test, doc);
++        oracle::exported(self.test, &self.world, live.as_ref().err(), T::OUTPUT);
+ 
+         if let Err(errors) = &live {
+             if errors.is_empty() {
+@@ -875,3 +879,110 @@ mod eval {
+         diags
+     }
+ }
++
++/// Dumps everything that the official runner is about to validate, so that
++/// other builds of the compiler can be compared to it.
++mod oracle {
++    use std::io::Write;
++
++    use ecow::EcoVec;
++    use typst::diag::{SourceDiagnostic, SourceResult, Warned};
++    use typst::{World, WorldExt};
++
++    use crate::collect::{Test, TestOutput, TestStages, TestTarget};
++    use crate::world::TestWorld;
++
++    fn write(line: String) {
++        let Ok(path) = std::env::var("TYPST_ORACLE") else { return };
++        std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(path)
++            .unwrap()
++            .write_all(line.as_bytes())
++            .unwrap();
++    }
++
++    fn quote(s: &str) -> String {
++        let mut out = String::from("\"");
++        for c in s.chars() {
++            match c {
++                '"' | '\\' => { out.push('\\'); out.push(c) }
++                c if (c as u32) < 32 => out += &format!("\\u{:04x}", c as u32),
++                c => out.push(c),
++            }
++        }
++        out + "\""
++    }
++
++    fn list(world: &TestWorld, diags: &EcoVec<SourceDiagnostic>) -> String {
++        let items: Vec<_> = diags.iter().map(|d| {
++            let range = world.range(d.span);
++            let hints: Vec<_> = d.hints.iter().map(|h| quote(&h.v)).collect();
++            format!(
++                "[{},{},{},{},[{}]]",
++                quote(&d.span.id().map(|id| format!("{:?}", id.get())).unwrap_or_default()),
++                range.as_ref().map_or(-1, |r| r.start as i64),
++                range.as_ref().map_or(-1, |r| r.end as i64),
++                quote(&d.message),
++                hints.join(","),
++            )
++        }).collect();
++        format!("[{}]", items.join(","))
++    }
++
++    fn diags<T>(world: &TestWorld, w: &Warned<SourceResult<T>>) -> String {
++        let none = EcoVec::new();
++        format!(
++            "\"errors\":{},\"warnings\":{}",
++            list(world, w.output.as_ref().err().unwrap_or(&none)),
++            list(world, &w.warnings),
++        )
++    }
++
++    pub fn start<T>(test: &Test, world: &TestWorld, w: &Warned<SourceResult<T>>) {
++        let main = world.source(world.main()).unwrap();
++        let on = |s: TestStages| test.attrs.implied_stages().intersects(s);
++        write(format!(
++            "{{\"kind\":\"test\",\"name\":{},\"path\":{},\"text\":{},\"empty\":{},\"svg\":{},\"pdf\":{},\"html\":{},\"bundle\":{},{}}}\n",
++            quote(&test.name),
++            quote(main.id().get().vpath().get_with_slash()),
++            quote(main.text()),
++            test.attrs.empty,
++            on(TestOutput::Svg.into()),
++            on(TestOutput::Pdf.into()),
++            on(TestTarget::Html.into()),
++            on(TestTarget::Bundle.into()),
++            diags(world, w),
++        ));
++    }
++
++    pub fn exported(
++        test: &Test,
++        world: &TestWorld,
++        errors: Option<&EcoVec<SourceDiagnostic>>,
++        output: TestOutput,
++    ) {
++        if let Some(errors) = errors {
++            write(format!(
++                "{{\"kind\":\"export\",\"name\":{},\"output\":\"{output}\",\"errors\":{}}}\n",
++                quote(&test.name),
++                list(world, errors),
++            ));
++        }
++    }
++
++    pub fn compiled<T>(
++        test: &Test,
++        world: &TestWorld,
++        w: &Warned<SourceResult<T>>,
++        target: typst::foundations::Target,
++    ) {
++        write(format!(
++            "{{\"kind\":\"compile\",\"name\":{},\"target\":{},{}}}\n",
++            quote(&test.name),
++            quote(&format!("{target:?}")),
++            diags(world, w),
++        ));
++    }
++}

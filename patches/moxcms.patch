@@ -1,0 +1,103 @@
+diff --git a/src/conversions/transform_lut4_to_3.rs b/src/conversions/transform_lut4_to_3.rs
+index c8f2037..3a55f33 100644
+--- a/src/conversions/transform_lut4_to_3.rs
++++ b/src/conversions/transform_lut4_to_3.rs
+@@ -321,6 +321,19 @@ impl Lut4x3Factory for DefaultLut4x3Factory {
+         (): LutBarycentricReduction<T, u8>,
+         (): LutBarycentricReduction<T, u16>,
+     {
++        // The SIMD implementations all use fixed-point math here. Do the same, so
++        // that colors don't depend on the platform.
++        #[cfg(not(feature = "options"))]
++        if options.prefer_fixed_point && BIT_DEPTH < 16 && T::FINITE {
++            let q = ((1i32 << BIT_DEPTH as i32) - 1) as f32;
++            return Arc::new(FixedLut4To3::<LAYOUT, GRID_SIZE, BIT_DEPTH> {
++                lut: lut
++                    .chunks_exact(3)
++                    .map(|x| [x[0], x[1], x[2]].map(|v| (v * q).round() as i16))
++                    .collect(),
++                weights: BarycentricWeight::<i16>::create_ranged_256::<GRID_SIZE>(),
++            });
++        }
+         match options.barycentric_weight_scale {
+             BarycentricWeightScale::Low => {
+                 Arc::new(
+@@ -352,3 +365,78 @@ impl Lut4x3Factory for DefaultLut4x3Factory {
+         }
+     }
+ }
++
++/// Portable version of the Q0.15 trilinear interpolation that exists for SSE,
++/// AVX, and NEON.
++#[cfg(not(feature = "options"))]
++struct FixedLut4To3<const LAYOUT: u8, const GRID_SIZE: usize, const BIT_DEPTH: usize> {
++    lut: Vec<[i16; 3]>,
++    weights: Box<[BarycentricWeight<i16>; 256]>,
++}
++
++#[cfg(not(feature = "options"))]
++impl<const LAYOUT: u8, const GRID_SIZE: usize, const BIT_DEPTH: usize>
++    FixedLut4To3<LAYOUT, GRID_SIZE, BIT_DEPTH>
++{
++    /// Blend `a` and `b` with a weight for each. Like `_mm_mulhrs_epi16`, the
++    /// products are rounded separately.
++    fn blend(a: [i16; 3], b: [i16; 3], w: i16) -> [i16; 3] {
++        let mul = |x: i16, y: i16| (((x as i32 * y as i32) + (1 << 14)) >> 15) as i16;
++        core::array::from_fn(|i| mul(a[i], i16::MAX - w).wrapping_add(mul(b[i], w)))
++    }
++
++    fn inter3(&self, cube: &[[i16; 3]], c: usize, m: usize, y: usize) -> [i16; 3] {
++        let (c, m, y) = (self.weights[c], self.weights[m], self.weights[y]);
++        let fetch = |i: i32, j: i32, k: i32| {
++            cube[(i as usize * GRID_SIZE + j as usize) * GRID_SIZE + k as usize]
++        };
++        let face = |k: i32| {
++            let near = Self::blend(fetch(c.x, m.x, k), fetch(c.x_n, m.x, k), c.w);
++            let far = Self::blend(fetch(c.x, m.x_n, k), fetch(c.x_n, m.x_n, k), c.w);
++            Self::blend(near, far, m.w)
++        };
++        Self::blend(face(y.x), face(y.x_n), y.w)
++    }
++}
++
++#[cfg(not(feature = "options"))]
++impl<
++    T: Copy + AsPrimitive<f32> + Default + PointeeSizeExpressible,
++    const LAYOUT: u8,
++    const GRID_SIZE: usize,
++    const BIT_DEPTH: usize,
++> TransformExecutor<T> for FixedLut4To3<LAYOUT, GRID_SIZE, BIT_DEPTH>
++where
++    u32: AsPrimitive<T>,
++    (): LutBarycentricReduction<T, u8>,
++{
++    fn transform(&self, src: &[T], dst: &mut [T]) -> Result<(), CmsError> {
++        let cn = Layout::from(LAYOUT);
++        let channels = cn.channels();
++        if src.len() % 4 != 0 || dst.len() % channels != 0 {
++            return Err(CmsError::LaneMultipleOfChannels);
++        }
++        if src.len() / 4 != dst.len() / channels {
++            return Err(CmsError::LaneSizeMismatch);
++        }
++        let max = (1i16 << BIT_DEPTH.min(14)) - 1;
++        let cube = GRID_SIZE * GRID_SIZE * GRID_SIZE;
++        for (src, dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(channels)) {
++            let reduce = |v: T| {
++                <() as LutBarycentricReduction<T, u8>>::reduce::<BIT_DEPTH, 256>(v) as usize
++            };
++            let [c, m, y, k] = [0, 1, 2, 3].map(|i| reduce(src[i]));
++            let k = self.weights[k];
++            let a = self.inter3(&self.lut[k.x as usize * cube..], c, m, y);
++            let b = self.inter3(&self.lut[k.x_n as usize * cube..], c, m, y);
++            let out = Self::blend(a, b, k.w).map(|v| v.clamp(0, max) as u32);
++            dst[cn.r_i()] = out[0].as_();
++            dst[cn.g_i()] = out[1].as_();
++            dst[cn.b_i()] = out[2].as_();
++            if channels == 4 {
++                dst[cn.a_i()] = ((1u32 << BIT_DEPTH) - 1).as_();
++            }
++        }
++        Ok(())
++    }
++}

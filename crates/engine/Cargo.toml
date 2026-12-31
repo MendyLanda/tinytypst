@@ -1,0 +1,29 @@
+[package]
+name = "tinytypst-engine"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# PDF export. Built as a separate module that is only loaded for exporting.
+pdf = ["dep:typst-pdf", "typst-svg/hayro"]
+# Replaces the standard library with that of Typst's test suite.
+suite = ["dep:typst-library", "dep:typst-utils"]
+
+[dependencies]
+tinyres = { path = "../res" }
+typst = { workspace = true }
+typst-eval = { workspace = true }
+typst-library = { workspace = true, optional = true }
+typst-utils = { workspace = true, optional = true }
+typst-html = { workspace = true }
+typst-layout = { workspace = true }
+typst-pdf = { workspace = true, optional = true }
+typst-svg = { workspace = true }
+ciborium = "0.2.1"
+comemo = "0.5.1"
+pxfm = "0.1.24"
