@@ -1,8 +1,35 @@
 # tinytypst
 
-The [Typst](https://typst.app) compiler for browsers. It is the real compiler
-(v0.15.1) with a few patches, not a reimplementation. This is not an official Typst
-project.
+**The [Typst](https://typst.app) compiler for browsers: a smaller, faster alternative
+to [typst.ts](https://github.com/Myriad-Dreamin/typst.ts).**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MendyLanda/tinytypst/main/docs/comparison-dark.svg">
+  <img alt="Compared to typst.ts: 6.6 times smaller download (1.39 MB instead of 9.15 MB), 5.2 times sooner on screen on 4G (1.8 s instead of 9.3 s), 2.1 times faster edits (37 ms instead of 78 ms)" src="https://raw.githubusercontent.com/MendyLanda/tinytypst/main/docs/comparison-light.svg" width="840">
+</picture>
+
+On slow 4G, a page is there after **8 seconds instead of 49**. Measured in Chromium
+against typst.ts 0.8.0-rc4, which has the same version of Typst; sizes are with brotli.
+See [all benchmarks](#benchmarks), including the few where typst.ts is faster.
+
+| | tinytypst | typst.ts |
+| --- | --- | --- |
+| Typst version | **0.15.1** | 0.14.2 (0.15.1 in the release candidate) |
+| SVG and PDF export | ✅ | ✅ |
+| Packages, plugins, own fonts | ✅ | ✅ |
+| Canvas rendering | ❌ | ✅ |
+| Semantic tokens, queries, and syntax trees for editors | ❌ | ✅ |
+| Precompiled documents, React and Angular components | ❌ | ✅ |
+| Maturity | Alpha | Established |
+
+**Use tinytypst** to compile Typst in the browser and show it as SVG or export a PDF.
+**Stay with typst.ts** if you need something that only it has.
+
+It is the real compiler with a few patches, not a reimplementation, and it passes
+[Typst's own test suite](#tests) in Chromium, Firefox, and WebKit. This is not an
+official Typst project.
+
+## Get started
 
 ```sh
 npm install tinytypst
@@ -24,49 +51,65 @@ true } })`, they look the same, but are about half the size for long documents.
 Serve `dist/` (in `node_modules/tinytypst/`) as it is, with compression (brotli or
 gzip) also for `.wasm`, `.otf` and the files in `packs/`. If a bundler moves the
 JavaScript elsewhere, copy `dist/` to your public files and pass its URL, like
-`Typst.load({ assets: '/tinytypst/' })`. Compile in a worker to keep the page responsive;
-`dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
+`Typst.load({ assets: '/tinytypst/' })`. Compile in a worker to keep the page
+responsive; `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
 for an editor with live preview.
 
-## Compared to typst.ts
+## Coming from typst.ts
 
-With typst.ts 0.8.0-rc4, which has the same version of Typst. Sizes are with
-brotli:
+| typst.ts | tinytypst |
+| --- | --- |
+| `$typst.svg({ mainContent })` | `(await typst.compile(source)).svg()` |
+| `$typst.pdf({ mainContent })` | `await (await typst.compile(source)).pdf()` |
+| `$typst.addSource(path, text)`, `$typst.mapShadow(path, bytes)` | `typst.setFile(path, data)` |
+| `loadFonts([...])` | `typst.addFont(data)`, Typst's default fonts are included |
+| `$typst.setCompilerInitOptions({ getModule })` | `Typst.load({ assets })` |
+
+There is no global instance: `typst` is what `Typst.load()` returns. Errors in a
+document don't throw. They are in `doc.diagnostics`, and `doc.ok` is `false`.
+
+## Benchmarks
+
+Against typst.ts 0.8.0-rc4. The faster one is bold.
+
+**Download**, with brotli:
 
 | | tinytypst | typst.ts |
 | --- | --- | --- |
-| Before the first render | 1.11 MB | 7.99 MB |
-| Fonts for text, headings, and math | 0.28 MB | 1.16 MB (complete files) |
+| Compiler, before the first render | **1.11 MB** | 7.99 MB |
+| Fonts for text, headings, and math | **0.28 MB** | 1.16 MB (complete files) |
 | Later, in the background | 1.32 MB | |
 | When exporting a PDF | 0.21 MB, rarely another 0.30 MB | (included) |
 
 typst.ts also has functions for editors, which are a part of the difference.
 
-Seconds from opening a page until the document is there, with an empty cache, in
-Chromium with a simulated network (`bench/network.js`):
+**From opening a page until the document is there**, with an empty cache, in Chromium
+with a simulated network (`bench/network.js`):
 
-| | 1 page | 10 pages with code and math |
+| | tinytypst | typst.ts |
 | --- | --- | --- |
-| Cable (50 Mbit/s) | 0.5 / 2.2 | 1.7 / 3.5 |
-| 4G (9 Mbit/s) | 1.8 / 9.3 | 3.0 / 10.6 |
-| Slow 4G (1.6 Mbit/s) | 8.3 / 49.0 | 9.6 / 50.1 |
+| 1 page, cable (50 Mbit/s) | **0.5 s** | 2.2 s |
+| 1 page, 4G (9 Mbit/s) | **1.8 s** | 9.3 s |
+| 1 page, slow 4G (1.6 Mbit/s) | **8.3 s** | 49.0 s |
+| 10 pages with code and math, cable | **1.7 s** | 3.5 s |
+| 10 pages with code and math, 4G | **3.0 s** | 10.6 s |
+| 10 pages with code and math, slow 4G | **9.6 s** | 50.1 s |
 
-Milliseconds with everything already downloaded, median of 5 runs
-(`bench/run.js`):
+**With everything already downloaded**, in milliseconds, tinytypst / typst.ts, median
+of 5 runs (`bench/run.js`):
 
 | | Chromium | Firefox | WebKit |
 | --- | --- | --- | --- |
-| Start | 11 / 67 | 46 / 215 | 9 / 62 |
-| First render, 1 page | 70 / 89 | 18 / 12 | 57 / 55 |
-| First render, 10 pages | 521 / 660 | 500 / 491 | 523 / 550 |
-| First render, 216 pages | 1835 / 2162 | 2199 / 2388 | 1899 / 2000 |
-| After an edit, 10 pages | 37 / 78 | 48 / 83 | 39 / 74 |
-| After an edit, 216 pages | 211 / 438 | 309 / 488 | 276 / 405 |
+| Start | **11** / 67 | **46** / 215 | **9** / 62 |
+| First render, 1 page | **70** / 89 | 18 / **12** | 57 / **55** |
+| First render, 10 pages | **521** / 660 | 500 / **491** | **523** / 550 |
+| First render, 216 pages | **1835** / 2162 | **2199** / 2388 | **1899** / 2000 |
+| After an edit, 10 pages | **37** / 78 | **48** / 83 | **39** / 74 |
+| After an edit, 216 pages | **211** / 438 | **309** / 488 | **276** / 405 |
 
-Each cell is tinytypst / typst.ts. Both render all pages (tinytypst with
-`compact`), and typst.ts gets just the fonts that the document needs, all in
-parallel. To repeat this, set `BASELINE_DIR` to a directory with typst.ts in
-`node_modules`.
+Both render all pages (tinytypst with `compact`), and typst.ts gets just the fonts that
+the document needs, all in parallel. To repeat this, set `BASELINE_DIR` to a directory
+with typst.ts in `node_modules`.
 
 ## How it stays small
 

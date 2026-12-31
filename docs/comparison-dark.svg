@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 378" width="840" height="378" role="img" aria-label="smaller download: tinytypst 1.39 MB, typst.ts 9.15 MB; sooner on screen: tinytypst 1.8 s, typst.ts 9.3 s; faster edits: tinytypst 37 ms, typst.ts 78 ms" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect width="840" height="378" rx="10" fill="#191919"/>
+
+<text x="24" y="64" font-size="36" font-weight="700" fill="#efefef">6.6×<tspan dx="10" font-size="20" font-weight="600">smaller download</tspan></text>
+<text x="24" y="92" font-size="14.5" fill="#9c9c9c">Compiler and fonts, before the first render</text>
+<text x="444" y="50.5" text-anchor="end" font-size="16" fill="#efefef" font-weight="600">tinytypst</text>
+<path d="M456 34h38.53551912568305a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-38.53551912568305z" fill="#338ced"/>
+<text x="508.53551912568304" y="50.5" font-size="16" fill="#efefef" font-weight="600">1.39 MB</text>
+<text x="444" y="84.5" text-anchor="end" font-size="16" fill="#9c9c9c" font-weight="400">typst.ts</text>
+<path d="M456 68h276a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-276z" fill="#666666"/>
+<text x="746" y="84.5" font-size="16" fill="#9c9c9c" font-weight="400">9.15 MB</text>
+<path d="M24 128H816" stroke="#333333"/>
+<text x="24" y="186" font-size="36" font-weight="700" fill="#efefef">5.2×<tspan dx="10" font-size="20" font-weight="600">sooner on screen</tspan></text>
+<text x="24" y="214" font-size="14.5" fill="#9c9c9c">Opening a page on 4G, nothing cached</text>
+<text x="444" y="172.5" text-anchor="end" font-size="16" fill="#efefef" font-weight="600">tinytypst</text>
+<path d="M456 156h50.193548387096776a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-50.193548387096776z" fill="#338ced"/>
+<text x="520.1935483870968" y="172.5" font-size="16" fill="#efefef" font-weight="600">1.8 s</text>
+<text x="444" y="206.5" text-anchor="end" font-size="16" fill="#9c9c9c" font-weight="400">typst.ts</text>
+<path d="M456 190h276a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-276z" fill="#666666"/>
+<text x="746" y="206.5" font-size="16" fill="#9c9c9c" font-weight="400">9.3 s</text>
+<path d="M24 250H816" stroke="#333333"/>
+<text x="24" y="308" font-size="36" font-weight="700" fill="#efefef">2.1×<tspan dx="10" font-size="20" font-weight="600">faster edits</tspan></text>
+<text x="24" y="336" font-size="14.5" fill="#9c9c9c">Updating a 10-page document, in Chromium</text>
+<text x="444" y="294.5" text-anchor="end" font-size="16" fill="#efefef" font-weight="600">tinytypst</text>
+<path d="M456 278h128.82051282051282a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-128.82051282051282z" fill="#338ced"/>
+<text x="598.8205128205128" y="294.5" font-size="16" fill="#efefef" font-weight="600">37 ms</text>
+<text x="444" y="328.5" text-anchor="end" font-size="16" fill="#9c9c9c" font-weight="400">typst.ts</text>
+<path d="M456 312h276a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-276z" fill="#666666"/>
+<text x="746" y="328.5" font-size="16" fill="#9c9c9c" font-weight="400">78 ms</text>
+</svg>
