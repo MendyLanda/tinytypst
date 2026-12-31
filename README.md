@@ -1,7 +1,12 @@
 # tinytypst
 
 The [Typst](https://typst.app) compiler for browsers. It is the real compiler
-(v0.15.1) with a few patches, not a reimplementation.
+(v0.15.1) with a few patches, not a reimplementation. This is not an official Typst
+project.
+
+```sh
+npm install tinytypst
+```
 
 ```js
 import { Typst } from 'tinytypst';
@@ -16,8 +21,10 @@ const pdf = await doc.pdf(); // Loads more code when it is first used
 SVGs are exactly those of Typst by default. With `Typst.load({ svg: { compact:
 true } })`, they look the same, but are about half the size for long documents.
 
-Serve `dist/` as it is, with compression (brotli or gzip) also for `.wasm`,
-`.otf` and the files in `packs/`. Compile in a worker to keep the page responsive;
+Serve `dist/` (in `node_modules/tinytypst/`) as it is, with compression (brotli or
+gzip) also for `.wasm`, `.otf` and the files in `packs/`. If a bundler moves the
+JavaScript elsewhere, copy `dist/` to your public files and pass its URL, like
+`Typst.load({ assets: '/tinytypst/' })`. Compile in a worker to keep the page responsive;
 `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
 for an editor with live preview.
 
@@ -142,7 +149,8 @@ scripts/build.sh    # Release build into dist/ (--suite: for the test suite)
 
 After changing something in `vendor/`, run `scripts/patches.sh`. To update
 Typst, change the versions in `scripts/setup.sh` and fix patches that no longer
-apply. Always test the release build as well: compiler flags have broken
+apply. Then run `node scripts/licenses.js <checkout of typst/hypher>` to update
+`THIRD-PARTY.txt`. Always test the release build as well: compiler flags have broken
 compatibility before.
 
 ## Limitations
@@ -152,4 +160,5 @@ compatibility before.
   itself disables relaxed SIMD because it isn't deterministic.
 - Very deeply nested documents can exceed the browser's stack.
 
-Licensed under Apache 2.0, like Typst. See `NOTICE` for third-party components.
+Licensed under Apache 2.0, like Typst. See `NOTICE` and
+`THIRD-PARTY.txt` for third-party components.

@@ -2,16 +2,39 @@
   "name": "tinytypst",
   "version": "0.15.1-alpha.0",
   "description": "The Typst compiler for browsers, small and fast to load",
+  "keywords": [
+    "typst",
+    "wasm",
+    "webassembly",
+    "compiler",
+    "pdf",
+    "svg",
+    "typesetting"
+  ],
   "type": "module",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MendyLanda/tinytypst.git"
+  },
+  "homepage": "https://github.com/MendyLanda/tinytypst#readme",
+  "bugs": "https://github.com/MendyLanda/tinytypst/issues",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
     "./worker.js": "./dist/worker.js",
     "./dist/*": "./dist/*"
   },
-  "files": ["dist", "LICENSE", "NOTICE"],
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY.txt"
+  ],
   "scripts": {
     "build": "scripts/build.sh",
     "test": "node test/node.js && node test/browser.js"
