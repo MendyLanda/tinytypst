@@ -64,7 +64,7 @@ export function predictResources(source) {
   add(text, 'font/LibertinusSerif-Regular.otf');
   add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.otf');
   add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.otf');
-  add(/\$/.test(source), 'font/NewCMMath-Regular.otf');
+  add(/\$/.test(source), 'font/NewCMMath-Book.otf');
   add(raw, 'font/DejaVuSansMono.ttf');
   add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
   const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';

@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{Mutex, OnceLock};
 
-use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic, SourceResult, Warned};
+use typst::diag::{
+    FileError, FileResult, PackageError, Severity, SourceDiagnostic, SourceResult, Warned,
+};
 use typst::foundations::{Bytes, Datetime, Dict, Duration, Str, Value};
 use typst::layout::Abs;
 use typst::syntax::package::PackageSpec;
@@ -108,7 +110,13 @@ impl HostWorld {
     fn slot(&self, id: FileId) -> FileResult<&Slot> {
         let path = id.get().vpath();
         match self.files.get(&id) {
-            Some(Slot::Absent) => return Err(not_found(id)),
+            // A package without a manifest is one that the host didn't find.
+            Some(Slot::Absent) => match id.get().package() {
+                Some(spec) if path.get_with_slash() == "/typst.toml" => {
+                    return Err(FileError::Package(PackageError::NotFound(spec.clone())));
+                }
+                _ => return Err(not_found(id)),
+            },
             Some(Slot::Directory) => return Err(FileError::IsDirectory),
             Some(slot) => return Ok(slot),
             None => {}
@@ -124,9 +132,9 @@ impl HostWorld {
                 match self.files.get(&root) {
                     None => tinyres::miss(&format!("package/{spec}")),
                     Some(Slot::Absent | Slot::Directory) => {
-                        return Err(FileError::Package(
-                            typst::diag::PackageError::NotFound(spec.clone()),
-                        ));
+                        return Err(FileError::Package(PackageError::NotFound(
+                            spec.clone(),
+                        )));
                     }
                     Some(Slot::Present { .. }) => {}
                 }

@@ -25,6 +25,28 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# This is where most of the time is spent.
+[profile.release.package.typst-layout]
+opt-level = 3
+[profile.release.package.rustybuzz]
+opt-level = 3
+[profile.release.package.ttf-parser]
+opt-level = 3
+[profile.release.package.hypher]
+opt-level = 3
+[profile.release.package.unicode-bidi]
+opt-level = 3
+[profile.release.package.comemo]
+opt-level = 3
+[profile.release.package.siphasher]
+opt-level = 3
+[profile.release.package.rustc-hash]
+opt-level = 3
+[profile.release.package.icu_segmenter]
+opt-level = 3
+[profile.release.package.ecow]
+opt-level = 3
+
 # These rarely matter for performance, so make them as small as possible.
 [profile.release.package.hayagriva]
 opt-level = "z"

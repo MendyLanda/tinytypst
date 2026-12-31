@@ -14,7 +14,7 @@ suite() { cargo test --quiet --profile dev-fast -p typst-tests --test tests -- -
 suite
 cp "$root/test/extra/extra.typ" tests/suite/zz-extra.typ
 TYPST_ORACLE=/dev/null suite --stages svg --update extra-
-suite --stages svg extra-
+suite --stages svg,eval extra-
 grep ' extra-' tests/ref/svg/hashes.txt > "$root/test/extra/svg-hashes.txt"
 rm tests/suite/zz-extra.typ
 sed -i '/ extra-/d' tests/ref/svg/hashes.txt
