@@ -88,6 +88,7 @@ node test/browser.js             # The same in Chromium, Firefox, and WebKit
 node --test test/api.test.js     # Public interface
 node test/demo.js                # The demo in all browsers
 node test/compact.js             # Compact SVGs look the same, in all browsers
+node test/device.js              # Serves a page that tests and measures on a phone
 ```
 
 Not covered, because this package doesn't have it: PNG export and the output of

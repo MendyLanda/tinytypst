@@ -267,3 +267,16 @@ test('common documents need one pass and no complete fonts', async () => {
     assert.deepEqual(modules, ['tinytypst.wasm'], file);
   }
 });
+
+test('memory does not keep growing while editing a large document', async () => {
+  const typst = await Typst.load();
+  await typst.ready();
+  const { engine } = typst[Symbol.for('tinytypst.engine')];
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, '../bench/docs/book.typ'), 'utf8');
+  const sizes = [];
+  for (let i = 0; i < 8; i++) {
+    assert.equal((await typst.compile(`${source}\nEdit ${i}`)).ok, true);
+    sizes.push(engine.wasm.memory.buffer.byteLength / 1e6);
+  }
+  assert.ok(sizes[7] < 400 && sizes[7] < sizes[2] * 1.1, `used ${sizes.map((s) => s.toFixed(0))} MB`);
+});

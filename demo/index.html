@@ -10,7 +10,13 @@
   #pages { overflow: auto; background: #8882; padding: 16px; }
   #pages svg { display: block; background: #fff; margin: 0 auto 16px; max-width: 100%; height: auto; }
   pre { color: #c33; white-space: pre-wrap; margin: 0 0 16px; }
-  @media (max-width: 700px) { body { grid-template: auto 1fr 1fr / 1fr; } textarea { border-right: 0; } }
+  @media (max-width: 700px) {
+    body { grid-template: auto 40% 1fr / 1fr; height: 100dvh; }
+    /* The keyboard covers the bottom, so have the preview above the source. */
+    #pages { order: 1; min-height: 0; }
+    /* With smaller text, Safari zooms in when it is focused. */
+    textarea { order: 2; border-right: 0; font-size: 16px; }
+  }
 </style>
 <header><b>tinytypst</b> <span id="status">loading…</span> <button id="pdf">Export PDF</button></header>
 <textarea id="source" spellcheck="false" aria-label="Typst source">
