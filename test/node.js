@@ -1,8 +1,10 @@
-// Runs the official test suite in Node: node test/node.js [--jobs N] [pattern...]
+// Runs the official test suite in Node: node test/node.js [--jobs N] [--isolated] [pattern...]
+// With --isolated, checks for each document that it is the same in a new instance
+// that only has the main module, and loads the others when they are needed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { parseHashes, parseOracle, runTests } from './suite.js';
+import { parseHashes, parseOracle, runIsolated, runTests } from './suite.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const typstRepo = path.join(root, 'vendor/typst');
@@ -18,6 +20,8 @@ if (isMainThread) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--jobs');
   const jobs = at < 0 ? 6 : +args.splice(at, 2)[1];
+  const isolated = args.includes('--isolated');
+  if (isolated) args.splice(args.indexOf('--isolated'), 1);
   const all = parseOracle(fs.readFileSync(path.join(root, 'build/oracle.jsonl'), 'utf8'));
   const tests = all.filter((t) => !args.length || args.some((a) => new RegExp(a).test(t.name)));
   const start = performance.now();
@@ -26,7 +30,7 @@ if (isMainThread) {
     shards.map(
       (shard) =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(import.meta.filename, { workerData: shard, resourceLimits: { stackSizeMb: 8 } });
+          const worker = new Worker(import.meta.filename, { workerData: { shard, isolated }, resourceLimits: { stackSizeMb: 8 } });
           worker.on('message', resolve).on('error', reject);
         }),
     ),
@@ -37,7 +41,11 @@ if (isMainThread) {
     console.log(`FAIL ${name}`);
     for (const p of problems) console.log(`  ${p.slice(0, 1800)}`);
   }
-  console.log(
+  if (isolated) {
+    const loaded = {};
+    for (const r of results) for (const k in r.loaded) loaded[k] = (loaded[k] ?? 0) + r.loaded[k];
+    console.log(`${total.passed}/${total.tests} passed; compared ${total.svg} SVGs and PDFs; needed ${JSON.stringify(loaded)}`);
+  } else console.log(
     `${total.passed}/${total.tests} passed; checked ${total.svg} SVG hashes, ${total.html} HTML hashes, ${total.pdf} PDF hashes, ` +
       `${total.diagnostics} diagnostics in ${((performance.now() - start) / 1000).toFixed(1)}s`,
   );
@@ -74,5 +82,5 @@ if (isMainThread) {
       fs.writeFileSync(path.join(root, 'build/live', name), text);
     },
   };
-  parentPort.postMessage(await runTests(workerData, hashes, env));
+  parentPort.postMessage(await (workerData.isolated ? runIsolated(workerData.shard, env) : runTests(workerData.shard, hashes, env)));
 }

@@ -267,3 +267,109 @@ test('common documents need one pass and no complete fonts', async () => {
     assert.deepEqual(modules, ['tinytypst.wasm'], file);
   }
 });
+
+/** Loads the package from files, and records what was loaded. */
+async function recorded(options = {}) {
+  const dist = path.resolve(import.meta.dirname, '../dist');
+  const [names, modules] = [[], []];
+  const typst = await Typst.load({
+    loadResource: (name) => (names.push(name), fs.readFileSync(path.join(dist, 'packs', name))),
+    loadModule: (name) => (modules.push(name), WebAssembly.compile(fs.readFileSync(path.join(dist, name)))),
+    ...options,
+  });
+  return { typst, names, modules };
+}
+const date = new Date(Date.UTC(2024, 1, 29, 12));
+const same = (a, b) => assert.ok(Buffer.from(a).equals(b), 'the PDFs differ');
+
+test('exporting common documents only loads the common part of PDF export', async () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  for (const file of ['docs/letter', 'docs/paper', 'docs/book', 'profile/common']) {
+    const { typst, names, modules } = await recorded();
+    const doc = await typst.compile(fs.readFileSync(path.join(root, `bench/${file}.typ`), 'utf8'), { date });
+    const before = names.length;
+    const pdf = await doc.pdf();
+    assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm'], file);
+    assert.deepEqual(names.slice(before).filter((name) => !name.endsWith('.hints')), [], file);
+    assert.match(Buffer.from(pdf).toString('latin1'), /%%EOF\s*$/);
+  }
+});
+
+test('partial fonts give the same PDFs as complete ones', async () => {
+  const source = `Text _emphasis_ *strong* \`code\` *\`bold\`* _\`oblique\`_ $integral x^2$ fi ffi
+#text(font: "New Computer Modern")[More]
+#image(bytes("<svg xmlns='http://www.w3.org/2000/svg' width='90' height='20'><text y='15' font-family='DejaVu Sans Mono'>SVG</text></svg>"), format: "svg")`;
+  const partial = await recorded();
+  const first = await (await partial.typst.compile(source, { date })).pdf();
+  assert.ok(partial.names.some((name) => name.endsWith('.hints')));
+  assert.deepEqual(partial.names.filter((name) => /\.(otf|ttf)$/.test(name) && !name.includes('.core.')), []);
+  const complete = await recorded({ predict: false });
+  await complete.typst.ready();
+  const fonts = fs.readdirSync(path.resolve(import.meta.dirname, '../dist/packs/font')).filter((f) => !/\.core\.|\.hints$/.test(f));
+  await complete.typst.preload(...fonts.map((f) => `font/${f}`));
+  same(first, await (await complete.typst.compile(source, { date })).pdf());
+  assert.deepEqual(complete.names.filter((name) => /\.core\.|\.hints$/.test(name)), []);
+});
+
+test('recovers when exporting needs the rare part, and the document stays', async () => {
+  const { typst, modules } = await recorded();
+  typst.setFile('a.pdf', fs.readFileSync(path.join(assets, 'images', fs.readdirSync(path.join(assets, 'images')).find((f) => f.endsWith('.pdf')))));
+  const doc = await typst.compile('#image("a.pdf", width: 2cm) Text', { date });
+  const svg = doc.svg();
+  const first = await doc.pdf();
+  assert.equal(modules.at(-1), 'pdf-rare.wasm');
+  assert.equal(doc.svg(), svg);
+  same(first, await doc.pdf());
+  // With everything there from the beginning.
+  assert.equal((await typst.compile('Other')).ok, true);
+  same(first, await (await typst.compile('#image("a.pdf", width: 2cm) Text', { date })).pdf());
+});
+
+test('exports outdated documents without affecting the current one', async () => {
+  const { typst, modules } = await recorded({ inputs: { v: 'old' } });
+  typst.setFile('a.txt', 'old');
+  const source = '#read("a.txt") #sys.inputs.v #datetime.today(offset: 0).display()';
+  const old = await typst.compile(source, { date });
+  const expected = await old.pdf();
+  typst.setFile('a.txt', 'new');
+  typst.configure({ inputs: { v: 'new' } });
+  const current = await typst.compile(source);
+  const svg = current.svg();
+  const pending = old.pdf();
+  typst.setFile('a.txt', 'newest');
+  same(await pending, expected);
+  assert.equal(current.svg(), svg);
+  assert.equal((await typst.compile('#assert.eq((read("a.txt"), sys.inputs.v), ("newest", "new"))')).ok, true);
+  assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm']);
+});
+
+test('exporting works without having loaded anything in the background', async () => {
+  const { typst, modules } = await recorded({ background: false });
+  const doc = await typst.compile('Text', { date });
+  assert.deepEqual(modules, ['tinytypst.wasm']);
+  await doc.pdf();
+  assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm']);
+});
+
+test('exporting can be repeated after a module failed to load', async () => {
+  let offline = true;
+  const dist = path.resolve(import.meta.dirname, '../dist');
+  const { typst } = await recorded({
+    loadModule: async (name) => {
+      if (offline && name === 'pdf.wasm') throw new Error('offline');
+      return WebAssembly.compile(fs.readFileSync(path.join(dist, name)));
+    },
+  });
+  const doc = await typst.compile('Text');
+  const svg = doc.svg();
+  await assert.rejects(doc.pdf(), /offline/);
+  assert.equal(doc.svg(), svg);
+  offline = false;
+  assert.equal(Buffer.from((await doc.pdf()).subarray(0, 5)).toString(), '%PDF-');
+});
+
+test('failed documents report their errors when exporting', async () => {
+  const typst = await Typst.load();
+  const doc = await typst.compile('#undefined-thing');
+  await assert.rejects(doc.pdf(), (e) => /unknown variable/.test(e.message) && e.diagnostics.length === 1);
+});
