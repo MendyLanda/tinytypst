@@ -33,45 +33,50 @@ const doc = await typst.compile('= Hello');
 </textarea>
 <main id="pages"></main>
 <script type="module">
-  const worker = new Worker('../dist/worker.js', { type: 'module' });
-  const waiting = new Map();
-  let id = 0;
-  worker.onmessage = ({ data }) => (waiting.get(data.id)?.(data), waiting.delete(data.id));
-  const call = (message) => new Promise((resolve) => (waiting.set(++id, resolve), worker.postMessage({ id, ...message })));
+  import { TypstWorker } from '../dist/client.js';
+
+  const typst = new TypstWorker();
   const status = document.querySelector('#status');
   const pages = document.querySelector('#pages');
   const source = document.querySelector('#source');
 
-  let running = false, dirty = false;
+  let current, running = false, dirty = false;
   async function update() {
     if (running) return void (dirty = true);
     running = true;
     do {
       dirty = false;
       const start = performance.now();
-      const { result, error } = await call({ type: 'compile', input: source.value });
-      status.textContent = error ?? `compiled in ${(performance.now() - start).toFixed(0)} ms`;
-      if (error) continue;
-      const messages = result.diagnostics.map((d) => {
+      try {
+        current = await typst.compile(source.value);
+      } catch (error) {
+        status.textContent = error.message;
+        continue;
+      }
+      status.textContent = `compiled in ${(performance.now() - start).toFixed(0)} ms`;
+      const messages = current.diagnostics.map((d) => {
         const pre = document.createElement('pre');
         pre.textContent = `${d.severity}: ${d.message}${d.line ? ` (line ${d.line})` : ''}`;
         return pre;
       });
       // Keep showing the last version while there are errors.
-      if (result.ok) pages.innerHTML = result.pages.map((p) => p.svg).join('');
+      if (current.ok) pages.innerHTML = current.pages.map((p) => p.svg()).join('');
       else pages.querySelectorAll('pre').forEach((e) => e.remove());
       pages.prepend(...messages);
     } while (dirty);
     running = false;
   }
   document.querySelector('#pdf').addEventListener('click', async () => {
-    const { result, error } = await call({ type: 'pdf' });
-    if (error) return void (status.textContent = error);
+    let result;
+    try {
+      result = await current.pdf();
+    } catch (error) {
+      return void (status.textContent = error.message);
+    }
     const link = Object.assign(document.createElement('a'), { download: 'document.pdf', href: URL.createObjectURL(new Blob([result], { type: 'application/pdf' })) });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
-  const loaded = await call({ type: 'load', options: { svg: { compact: true } } });
-  if (loaded.error) status.textContent = loaded.error;
-  else (source.addEventListener('input', update), update());
+  source.addEventListener('input', update);
+  update();
 </script>

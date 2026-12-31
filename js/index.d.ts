@@ -4,20 +4,22 @@ export interface Diagnostic {
   hints: string[];
   /** The file, starting with `/` or `@namespace/name:version/`. */
   path?: string;
-  /** Range in UTF-8 bytes. */
+  /** The range in the file, as indices of a JavaScript string. */
   start?: number;
   end?: number;
-  /** One-based position of the start. */
+  /** The same as lines and columns, starting at 1. */
   line?: number;
   column?: number;
+  endLine?: number;
+  endColumn?: number;
 }
 
 export interface SvgOptions {
   /** Format the output for humans. */
   pretty?: boolean;
   /**
-   * Use a much shorter representation of text that looks the same. By default,
-   * the output is exactly that of Typst.
+   * A shorter representation of text that looks the same. Enabled by default.
+   * With `false`, the output is exactly that of Typst.
    */
   compact?: boolean;
 }
@@ -48,21 +50,73 @@ export interface PdfOptions {
 }
 
 export type FileData = string | Uint8Array | ArrayBuffer;
+/** The source, or the path of the main file. */
 export type Input = string | { main: string };
+/**
+ * Files by path. Other objects than those with binary data are written as JSON.
+ * Files that are `null` or `undefined` don't exist.
+ */
+export type Files = Record<string, FileData | Blob | object | null | undefined>;
+/** The URL or the content of a font (OTF, TTF, or a collection). */
+export type Font = string | URL | Uint8Array | ArrayBuffer | Blob;
+
+export interface CompileOptions {
+  /**
+   * Files for this compilation. The next one doesn't have them anymore, unless
+   * they are passed again.
+   */
+  files?: Files;
+  /** Values for `sys.inputs`, in addition to those from loading. */
+  inputs?: Record<string, string>;
+  /** The current date for the document, or `null` if it has none. */
+  date?: Date | null;
+  /** Skips the compilation if it is aborted before it has started. */
+  signal?: AbortSignal;
+}
+
+export interface HtmlResult {
+  ok: boolean;
+  html?: string;
+  diagnostics: Diagnostic[];
+}
 type Awaitable<T> = T | Promise<T>;
 
-export interface LoadOptions {
+/** Options for both `Typst` and `TypstWorker`. */
+export interface CommonOptions {
   /**
-   * URL of the directory with the `.wasm` files and `packs/`. By default, the
-   * one with this module. Not needed for what the other options provide.
+   * URL of the directory with the `.wasm` files and `packs/`. By default, the one
+   * with this module, so it has to be set if a
+   * bundler moves the JavaScript of this package. See the command `tinytypst`.
+   * Not needed for what the other options provide.
    */
   assets?: string | URL;
-  /** The engine, if it shouldn't be loaded from `assets`. */
-  wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
-  /** Provides project files that were not added with `setFile`. */
-  readFile?(path: string): Awaitable<FileData | { directory: true } | null | undefined>;
+  /** Files that all documents have. */
+  files?: Files;
+  /** Fonts in addition to those of Typst. */
+  fonts?: Font[];
+  /** Values for `sys.inputs`. */
+  inputs?: Record<string, string>;
+  /** Enable Typst's experimental HTML export. */
+  html?: boolean;
+  /**
+   * Provides files that weren't added otherwise. It is called once for a path.
+   * Returns `null` if there is no such file.
+   */
+  readFile?(path: string): Awaitable<FileData | Blob | { directory: true } | null | undefined>;
   /** Provides the `.tar.gz` of a package like `@preview/cetz:0.4.0`. */
   loadPackage?(spec: string): Awaitable<Response | BodyInit | null>;
+  /** Set to `false` to only load resources that are known to be needed. */
+  predict?: boolean;
+  /**
+   * Rarely used code is loaded in the background after the first compilation.
+   * Set to `false` to only load it when it is needed.
+   */
+  background?: boolean;
+}
+
+export interface LoadOptions extends CommonOptions {
+  /** The engine, if it shouldn't be loaded from `assets`. */
+  wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
   /** Provides fonts and other resources from `packs/`. */
   loadResource?(name: string): Awaitable<FileData>;
   /** Provides the additional WebAssembly modules. */
@@ -72,13 +126,6 @@ export interface LoadOptions {
    * together with the compiler, which is faster.
    */
   document?: string;
-  /** Set to `false` to only load resources that are known to be needed. */
-  predict?: boolean;
-  /**
-   * Rarely used code is loaded in the background after the first compilation.
-   * Set to `false` to only load it when it is needed.
-   */
-  background?: boolean;
   /**
    * For servers, which compile a different document each time. Drops cached
    * results after each compilation and export, and exports without temporarily
@@ -87,27 +134,24 @@ export interface LoadOptions {
   lowMemory?: boolean;
   /** Default options for rendering. */
   svg?: SvgOptions & { gap?: number };
-  /** Values for `sys.inputs`. */
-  inputs?: Record<string, string>;
-  /** Enable Typst's experimental HTML export. */
-  html?: boolean;
 }
 
+/** The compiler, on the same thread. See `TypstWorker` for one that isn't. */
 export class Typst {
   static load(options?: LoadOptions): Promise<Typst>;
+  /** The document can be rendered until the next compilation, and exported at any time. */
+  compile(input: Input, options?: CompileOptions): Promise<Document>;
+  /** Requires `html: true` when loading. */
+  compileHtml(input: Input, options?: CompileOptions & { pretty?: boolean }): Promise<HtmlResult>;
+  /** Add or change a file for all following documents. */
+  setFile(path: string, data: FileData): void;
+  /** Forget a file, also one from `readFile`. */
+  removeFile(path: string): void;
+  /** Returns how many fonts the file has. */
+  addFont(data: Uint8Array | ArrayBuffer): number;
   /**
    * Wait until all code for compiling is loaded, for example before going
    * offline. With `pdf`, also the code for exporting PDFs.
    */
   ready(options?: { pdf?: boolean }): Promise<void>;
-  configure(options: { inputs?: Record<string, string>; html?: boolean }): void;
-  setFile(path: string, data: FileData): void;
-  removeFile(path: string): void;
-  addFont(data: FileData): number;
-  preload(...names: string[]): Promise<void>;
-  compile(input: Input, options?: { date?: Date | null }): Promise<Document>;
-  compileHtml(
-    input: Input,
-    options?: { date?: Date | null; pretty?: boolean },
-  ): Promise<{ ok: boolean; html?: string; diagnostics: Diagnostic[] }>;
 }

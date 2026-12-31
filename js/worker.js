@@ -1,39 +1,52 @@
-// Runs the compiler in a worker so that it doesn't block the page.
-//
-//   const worker = new Worker(new URL('tinytypst/worker.js', import.meta.url), { type: 'module' });
-//   worker.postMessage({ id: 1, type: 'load', options: {} });
-//   worker.postMessage({ id: 2, type: 'file', path: '/data.csv', data });
-//   worker.postMessage({ id: 3, type: 'compile', input: '= Hello', svg: { compact: true } });
-//   worker.postMessage({ id: 4, type: 'pdf', options: {} });
-//
-// Each message is answered with { id, result } or { id, error }.
+// The other side of `client.js`. The messages are not a public interface.
 import { Typst } from './index.js';
 
 let typst;
-let current;
+let lastCall = 0;
+const calls = new Map();
+const documents = new Map();
+
+/** Calls a function that was passed as an option. */
+const callback = (call) => (...args) =>
+  new Promise((resolve, reject) => {
+    calls.set(++lastCall, { resolve, reject });
+    postMessage({ id: lastCall, call, args });
+  });
+
 const handlers = {
-  load: async ({ options }) => void (typst = Typst.load(options), await typst),
-  file: async ({ path, data }) => (await typst).setFile(path, data),
-  font: async ({ data }) => (await typst).addFont(data),
-  async compile({ input, options, svg }) {
-    current = await (await typst).compile(input, options);
-    const { ok, diagnostics, pages } = current;
-    return { ok, diagnostics, pages: pages.map((p) => ({ width: p.width, height: p.height, svg: p.svg(svg) })) };
+  async load({ options, callbacks }) {
+    typst = await Typst.load({ ...options, ...Object.fromEntries(callbacks.map((name) => [name, callback(name)])) });
   },
-  // Exports the document that was compiled last.
-  pdf: ({ options }) => current.pdf(options),
-  html: async ({ input, options }) => (await typst).compileHtml(input, options),
+  async compile({ id, input, options }) {
+    const document = await typst.compile(input, options);
+    documents.set(id, document);
+    const { ok, diagnostics, pages } = document;
+    return { id, ok, diagnostics, pages: pages.map((page) => ({ ...page, svg: page.svg() })) };
+  },
+  pdf: ({ document, options }) => documents.get(document).pdf(options),
+  html: ({ input, options }) => typst.compileHtml(input, options),
+  async font({ data }) {
+    typst.addFont(typeof data === 'string' ? await (await fetchFont(data)).arrayBuffer() : data instanceof Blob ? await data.arrayBuffer() : data);
+  },
+  ready: ({ options }) => typst.ready(options),
 };
 
-// Handle one message after another, so that a file is set before a compilation
-// that was requested after it.
-let queue = Promise.resolve();
-addEventListener('message', ({ data }) => {
-  queue = queue.then(async () => {
-    try {
-      postMessage({ id: data.id, result: await handlers[data.type](data) });
-    } catch (e) {
-      postMessage({ id: data.id, error: String(e?.message ?? e) });
-    }
-  });
+async function fetchFont(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`failed to load ${url}: HTTP ${response.status}`);
+  return response;
+}
+
+addEventListener('message', async ({ data }) => {
+  if (data.type === 'release') return documents.delete(data.document);
+  if (data.type === 'answer') {
+    const { resolve, reject } = calls.get(data.call);
+    calls.delete(data.call);
+    return data.error === undefined ? resolve(data.result) : reject(new Error(data.error));
+  }
+  try {
+    postMessage({ id: data.id, result: await handlers[data.type](data) });
+  } catch (e) {
+    postMessage({ id: data.id, error: { message: String(e?.message ?? e), ...(e?.diagnostics && { diagnostics: e.diagnostics }) } });
+  }
 });

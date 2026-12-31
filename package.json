@@ -1,6 +1,6 @@
 {
   "name": "tinytypst",
-  "version": "0.15.101",
+  "version": "0.15.102",
   "description": "The Typst compiler for browsers, small and fast to load",
   "keywords": [
     "typst",
@@ -21,12 +21,22 @@
   "bugs": "https://github.com/MendyLanda/tinytypst/issues",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "tinytypst": "dist/copy.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./worker.js": "./dist/worker.js",
+    "./worker": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
     "./dist/*": "./dist/*"
   },
   "files": [
@@ -35,6 +45,18 @@
     "NOTICE",
     "THIRD-PARTY.txt"
   ],
+  "sideEffects": [
+    "./dist/worker.js",
+    "./dist/copy.js"
+  ],
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
   "scripts": {
     "build": "scripts/build.sh",
     "test": "node test/node.js && node test/browser.js"

@@ -196,11 +196,10 @@ test('loads deferred code when it is needed', async () => {
   typst.setFile('a.yaml', 'x: [1, 2]');
   typst.setFile('b.bib', '@book{k, title={T}, author={Doe, J}, year=2020}');
   typst.setFile('i.png', suitePng());
-  typst.configure({ inputs: { a: 'b' } });
   const doc = await typst.compile(`#assert.eq(yaml("a.yaml").x, (1, 2))
 #assert.eq(sys.inputs.a, "b")
 #image("i.png", width: 1cm) @k #bibliography("b.bib")
-#rect(fill: gradient.conic(red, blue), radius: 2pt) #rect(fill: tiling(size: (3pt, 3pt), circle(radius: 1pt)))`);
+#rect(fill: gradient.conic(red, blue), radius: 2pt) #rect(fill: tiling(size: (3pt, 3pt), circle(radius: 1pt)))`, { inputs: { a: 'b' } });
   assert.deepEqual(doc.diagnostics, []);
   assert.deepEqual(names, ['tinytypst.wasm', 'deferred.wasm']);
   assert.match(doc.pages[0].svg(), /data:image\/png/);
@@ -210,10 +209,10 @@ test('gives the same output before and after loading deferred code', async () =>
   const typst = await Typst.load({ background: false });
   const source = '= Title\n#rect(fill: gradient.linear(red, blue)) $sqrt(x)$ `code` #emoji.face';
   const before = await typst.compile(source);
-  const early = [before.pages[0].svg(), before.svg({ compact: true })];
+  const early = [before.pages[0].svg(), before.svg({ compact: false })];
   await typst.ready();
   const after = await typst.compile(source);
-  assert.deepEqual(early, [after.pages[0].svg(), after.svg({ compact: true })]);
+  assert.deepEqual(early, [after.pages[0].svg(), after.svg({ compact: false })]);
 });
 
 test('uses complete fonts for uncommon characters', async () => {
@@ -247,7 +246,7 @@ test('does not draw blanks if a complete font fails to load', async () => {
 test('compact SVGs are smaller', async () => {
   const typst = await Typst.load();
   const doc = await typst.compile('#lorem(300) #text(red)[Red] #text(gradient.linear(red, blue))[Blue]');
-  const [normal, compact] = [doc.svg(), doc.svg({ compact: true })];
+  const [normal, compact] = [doc.svg({ compact: false }), doc.svg()];
   assert.ok(compact.length < normal.length * 0.75, `${compact.length} of ${normal.length}`);
   assert.equal(compact.match(/<use/g).length, normal.match(/<use/g).length);
 });
@@ -347,14 +346,14 @@ test('exports outdated documents without affecting the current one', async () =>
   const old = await typst.compile(source, { date });
   const expected = await old.pdf();
   typst.setFile('a.txt', 'new');
-  typst.configure({ inputs: { v: 'new' } });
-  const current = await typst.compile(source);
+  const inputs = { v: 'new' };
+  const current = await typst.compile(source, { inputs });
   const svg = current.svg();
   const pending = old.pdf();
   typst.setFile('a.txt', 'newest');
   same(await pending, expected);
   assert.equal(current.svg(), svg);
-  assert.equal((await typst.compile('#assert.eq((read("a.txt"), sys.inputs.v), ("newest", "new"))')).ok, true);
+  assert.equal((await typst.compile('#assert.eq((read("a.txt"), sys.inputs.v), ("newest", "new"))', { inputs })).ok, true);
   assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm']);
 });
 
@@ -481,7 +480,6 @@ test('a replaced instance gets what was already downloaded', async () => {
   assert.deepEqual(names.sort(), ['font/LibertinusSerif-Regular.core.otf', 'font/NewCMMath-Book.more.otf']);
 });
 
-
 const invoice = (seed) => `#set document(title: "Invoice ${seed}")
 = Invoice ${seed}
 #table(columns: 3, ${Array.from({ length: 70 }, (_, i) => `[Service ${seed}-${i}], [${i}], [${seed * i}.00]`).join(', ')})`;
@@ -563,4 +561,74 @@ test('works without knowing its URL if everything is provided', async (t) => {
   await assert.rejects((await typst.compile(text('漢'))).pdf({ standards: 'a-2b' }), (e) => e.diagnostics.length === 1);
   await assert.rejects(typst.compile('Default font'), /`assets`/);
   await assert.rejects(Typst.load(), /can't load tinytypst.wasm.*`assets`/);
+});
+
+test('files can be given for a single compilation', async () => {
+  const asked = [];
+  const typst = await Typst.load({
+    files: { 'base.txt': 'base', 'data.json': { from: 'load' } },
+    readFile: (path) => (asked.push(path), path === '/late.txt' ? new Blob(['late']) : null),
+  });
+  const run = async (source, options) => (await typst.compile(source, options)).diagnostics.map((d) => d.message);
+  const bytes = new TextEncoder().encode('one');
+  const check = (...values) => `#assert.eq((read("base.txt"), json("data.json").from, read("a.txt")), ("${values.join('", "')}"))`;
+  assert.deepEqual(await run(check('base', 'given', 'one'), { files: { '/data.json': { from: 'given' }, 'a.txt': bytes, 'no.txt': null } }), []);
+  bytes.set(new TextEncoder().encode('two')); // Changed in place
+  assert.deepEqual(await run(check('given', 'load', 'two'), { files: { 'base.txt': new Blob(['given']), 'a.txt': bytes } }), []);
+  assert.match((await run(check('base', 'load', 'two')))[0], /file not found/);
+  assert.deepEqual(await run('#assert.eq(read("late.txt") + read("base.txt"), "latebase")'), []);
+  assert.deepEqual(asked, ['/a.txt', '/late.txt']);
+  // The main file can be one of them.
+  assert.deepEqual(await run({ main: 'doc.typ' }, { files: { 'doc.typ': '#import "b.typ": b\n#b', 'b.typ': '#let b = 1' } }), []);
+  assert.deepEqual(await run({ main: 'doc.typ' }, { files: { 'doc.typ': '#import "b.typ": b\n#assert.eq(b, 2)', 'b.typ': '#let b = 2' } }), []);
+});
+
+test('inputs can be given for a single compilation', async () => {
+  const typst = await Typst.load({ inputs: { a: '1', b: '1' } });
+  const run = async (expected, inputs) => (await typst.compile(`#assert.eq(sys.inputs, ${expected})`, { inputs })).diagnostics;
+  assert.deepEqual(await run('(a: "1", b: "2", c: "3")', { b: '2', c: '3' }), []);
+  assert.deepEqual(await run('(a: "1", b: "1")'), []);
+});
+
+test('positions are those of JavaScript strings', async () => {
+  const typst = await Typst.load();
+  for (const source of ['Fine\n\u{1F600}\u00e9 #nope there', '\u{1F600}\r\n\u2028#(\n1 + "\u{1F600}"\n)', '#nope']) {
+    const [error] = (await typst.compile(source)).diagnostics;
+    const lines = source.split(/\r\n|[\n\u2028]/);
+    const at = (line, column) => source.indexOf(lines[line - 1], line === 1 ? 0 : undefined) + column - 1;
+    const part = source.slice(error.start, error.end);
+    assert.ok(['nope', '1 + "\u{1F600}"'].includes(part), part);
+    assert.equal(at(error.line, error.column), error.start);
+    assert.equal(at(error.endLine, error.endColumn), error.end);
+  }
+  // Over several lines, in another file with a byte order mark.
+  const [error] = (await typst.compile('#include "b.typ"', { files: { 'b.typ': '\ufeff\u00e9\n#assert(\nfalse)' } })).diagnostics;
+  assert.equal(error.path, '/b.typ');
+  assert.deepEqual([error.start, error.end, error.line, error.column, error.endLine, error.endColumn], [3, 17, 2, 2, 3, 7]);
+});
+
+test('compilations can be aborted while they wait', async () => {
+  const typst = await Typst.load();
+  const controller = new AbortController();
+  const [first, second, third] = [typst.compile('1'), typst.compile('2', { signal: controller.signal }), typst.compile('3')];
+  controller.abort();
+  await assert.rejects(second, { name: 'AbortError' });
+  assert.deepEqual([(await first).ok, (await third).ok], [true, true]);
+});
+
+test('does not predict math or italics from code and comments', async () => {
+  const { predictResources } = await import('../dist/index.js');
+  const fonts = (source) => predictResources(source).filter((name) => /Math|Italic/.test(name)).length;
+  for (const source of ['// costs $5 or $6', '/* $x$\n _a_ */', '#let money = "$" + str(1)\n#("$")', 'It costs \\$5, not \\$6', '#table(fill: (_, y) => red)', '#let (_, b) = c']) {
+    assert.equal(fonts(source), 0, source);
+  }
+  for (const source of ['See https://typst.app $x$', '$ a \\\n b $', '_a_', '(_a_)', '"$" $x$']) assert.equal(fonts(source), 1, source);
+});
+
+test('loads fonts by URL', async () => {
+  const file = fs.readdirSync(path.join(assets, 'fonts')).find((f) => /Roboto|PTSans|Plex/.test(f) && /ttf|otf/.test(f));
+  const url = new URL(`file://${path.join(assets, 'fonts', file)}`);
+  const typst = await Typst.load({ fonts: [url, new Blob([fs.readFileSync(url)])] });
+  assert.equal((await typst.compile('Text')).ok, true);
+  await assert.rejects(Typst.load({ fonts: [new URL('missing.ttf', url)] }), /ENOENT/);
 });

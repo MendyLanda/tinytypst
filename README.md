@@ -19,7 +19,8 @@ See [all benchmarks](#benchmarks), including the few where typst.ts is faster.
 | Packages, plugins, own fonts | ✅ | ✅ |
 | Canvas rendering | ❌ | ✅ |
 | Semantic tokens, queries, and syntax trees for editors | ❌ | ✅ |
-| Precompiled documents, React and Angular components | ❌ | ✅ |
+| React components | ✅ | ✅ |
+| Precompiled documents, Angular components | ❌ | ✅ |
 | Maturity | New | Established |
 
 **Use tinytypst** to compile Typst in the browser and show it as SVG or export a PDF.
@@ -33,27 +34,91 @@ official Typst project.
 
 ```sh
 npm install tinytypst
+npx tinytypst public/tinytypst
 ```
 
-```js
-import { Typst } from 'tinytypst';
+The second command copies the files that are loaded in the browser to a directory that
+your server serves, here `public/`. Run it again after updates, for example in the
+scripts `predev` and `prebuild`.
 
-const source = '= Hello\nThis is $x^2$.';
-const typst = await Typst.load({ document: source });
-const doc = await typst.compile(source);
+```js
+import { TypstWorker } from 'tinytypst/worker';
+
+const typst = new TypstWorker({ assets: '/tinytypst/' });
+const doc = await typst.compile('= Hello\nThis is $x^2$.');
 document.body.innerHTML = doc.pages.map((page) => page.svg()).join('');
 const pdf = await doc.pdf(); // Loads more code when it is first used
 ```
 
-SVGs are exactly those of Typst by default. With `Typst.load({ svg: { compact:
-true } })`, they look the same, but are about half the size for long documents.
+`TypstWorker` keeps the page responsive, and is loaded when it is first used. To try it
+without copying files, set `assets` to
+`https://cdn.jsdelivr.net/npm/tinytypst@0.15.102/dist/`. For your own server, enable
+compression (brotli or gzip) also for `.wasm`, `.otf`, and the files in `packs/`.
 
-Serve `dist/` (in `node_modules/tinytypst/`) as it is, with compression (brotli or
-gzip) also for `.wasm`, `.otf` and the files in `packs/`. If a bundler moves the
-JavaScript elsewhere, copy `dist/` to your public files and pass its URL, like
-`Typst.load({ assets: '/tinytypst/' })`. Compile in a worker to keep the page
-responsive; `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
-for an editor with live preview.
+### React
+
+```jsx
+import { TypstPages, useTypst } from 'tinytypst/react';
+import { TypstWorker } from 'tinytypst/worker';
+
+const typst = new TypstWorker({ assets: '/tinytypst/' }); // One for the whole app
+
+const template = `
+#let invoice = json("invoice.json")
+#image("logo", width: 3cm)
+= Invoice for #invoice.customer
+`;
+
+function Preview({ invoice, logo }) {
+  const { document, diagnostics, error, loading } = useTypst(typst, template, {
+    files: { 'invoice.json': invoice, logo }, // `logo` is from an <input type="file">
+  });
+  return <TypstPages document={document} alt="Invoice" className="page" />;
+}
+```
+
+It compiles again when something changes, compares by content so that you don't need
+`useMemo`, skips what is outdated while someone is typing, and keeps the last good
+version while there are errors. It works with server rendering, tested with Vite and
+Next.js. [`examples/react-invoice`](examples/react-invoice) is an invoice editor with
+live preview.
+
+### Files and settings
+
+```js
+await typst.compile(source, {
+  files: { 'data.json': { any: 'object' }, 'chapter.typ': text, 'photo.jpg': blob },
+  inputs: { draft: 'yes' }, // sys.inputs
+});
+```
+
+Pass what users enter as `files` or `inputs`. Then it can't be mistaken for Typst code.
+Files are only for that compilation. Those that all documents need, and fonts, can be set
+once:
+
+```js
+new TypstWorker({ assets, files: { 'theme.typ': theme }, fonts: ['/fonts/Inter.ttf'] });
+```
+
+Typst's default fonts are included. They don't have Chinese, Japanese, or Korean
+characters or emoji, so add a font if you need these.
+
+Errors in a document don't throw. They are in `doc.diagnostics` with positions that fit
+JavaScript editors, and `doc.ok` is `false`.
+
+### Without a worker
+
+`await Typst.load({ assets })` from `tinytypst` has the same methods, but runs on the
+current thread, which also works in Node. It can render on demand instead of all pages at
+once, and also all pages into one image with `doc.svg()`. A document can be rendered until
+the next one is compiled.
+
+SVGs represent text in a shorter way than Typst does. They look the same, but are about
+half the size for long documents. For exactly Typst's output, set `svg: { compact: false }`.
+
+The types describe the whole interface: [`Typst`](js/index.d.ts),
+[`TypstWorker`](js/client.d.ts), and [React](js/react.d.ts). `demo/` is an editor in a
+single HTML file.
 
 ## Cloudflare Workers
 
@@ -110,9 +175,9 @@ export default {
 - **Loading everything before the first request**, as above, means that requests never
   wait for each other's loading. Call `compile` and `pdf` directly after another: if
   another document is compiled in between, exporting has to compile again.
-- **Files are shared by all requests.** Use `setFile` for what is always the same, like a
-  logo. Put the data of a request in the source, as above, so that requests at the same
-  time can't get each other's.
+- **Files from `setFile` are shared by all requests.** Use `setFile` for what is always the same, like a
+  logo. Put the data of a request in the source, as above, or pass it with
+  `compile(source, { files })`, so that requests at the same time can't get each other's.
 - PDF images need `pdfimage.wasm` and sorted bibliographies `collate.wasm`, which
   `loadModule` gets asked for in the same way. Other resources, like syntax highlighting
   and hyphenation, come from `packs/`, which `loadResource` can provide.
@@ -121,14 +186,13 @@ export default {
 
 | typst.ts | tinytypst |
 | --- | --- |
-| `$typst.svg({ mainContent })` | `(await typst.compile(source)).svg()` |
+| `$typst.svg({ mainContent })` | `(await typst.compile(source)).pages[0].svg()` |
 | `$typst.pdf({ mainContent })` | `await (await typst.compile(source)).pdf()` |
-| `$typst.addSource(path, text)`, `$typst.mapShadow(path, bytes)` | `typst.setFile(path, data)` |
-| `loadFonts([...])` | `typst.addFont(data)`, Typst's default fonts are included |
-| `$typst.setCompilerInitOptions({ getModule })` | `Typst.load({ assets })` |
+| `$typst.addSource(path, text)`, `$typst.mapShadow(path, bytes)` | `typst.compile(source, { files: { [path]: data } })` |
+| `loadFonts([...])` | `new TypstWorker({ fonts: [...] })`, Typst's default fonts are included |
+| `$typst.setCompilerInitOptions({ getModule })` | `new TypstWorker({ assets })` |
 
-There is no global instance: `typst` is what `Typst.load()` returns. Errors in a
-document don't throw. They are in `doc.diagnostics`, and `doc.ok` is `false`.
+There is no global instance: `typst` is a `TypstWorker`.
 
 ## Benchmarks
 
@@ -169,7 +233,7 @@ of 5 runs (`bench/run.js`):
 | After an edit, 10 pages | **37** / 78 | **48** / 83 | **39** / 74 |
 | After an edit, 216 pages | **211** / 438 | **309** / 488 | **276** / 405 |
 
-Both render all pages (tinytypst with `compact`), and typst.ts gets just the fonts that
+Both render all pages (tinytypst with compact SVGs), and typst.ts gets just the fonts that
 the document needs, all in parallel. To repeat this, set `BASELINE_DIR` to a directory
 with typst.ts in `node_modules`.
 
@@ -223,6 +287,8 @@ node test/node.js                # Official test suite in Node
 node test/node.js --isolated     # Starting without the code that is loaded later
 node test/browser.js             # The same in Chromium, Firefox, and WebKit
 node --test test/api.test.js     # Public interface
+node test/client.js              # The compiler in a worker, in all browsers
+node test/react.js <URL>         # The React helpers, with the running example
 node test/demo.js                # The demo in all browsers
 node test/compact.js             # Compact SVGs look the same, in all browsers
 node test/device.js              # Serves a page that tests and measures on a phone
@@ -262,7 +328,7 @@ compatibility before.
 
 ## Limitations
 
-- Fonts of the system are not available. Add fonts with `addFont`.
+- Fonts of the system are not available. Add them with `fonts`.
 - Plugins can use whatever WebAssembly features the browser has, while Typst
   itself disables relaxed SIMD because it isn't deterministic.
 - Very deeply nested documents can exceed the browser's stack.

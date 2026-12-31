@@ -26,7 +26,7 @@ export function serve(extra = {}, { port = 0, onRequest = () => false } = {}) {
     const stat = fs.statSync(file, { throwIfNoEntry: false });
     if (!stat) return res.writeHead(404).end();
     if (stat.isDirectory()) return res.writeHead(200, { 'x-directory': '1' }).end();
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'access-control-allow-origin': '*' });
     fs.createReadStream(file).pipe(res);
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));

@@ -30,13 +30,12 @@ function record(instance) {
 }
 // Everything that can happen around compilations.
 const internal = typst[Symbol.for('tinytypst.engine')];
-typst.configure({ inputs: { a: 'b', c: '' }, html: false });
 for (const name of ['LibertinusSerif-Semibold.otf', 'DejaVuSansMono-Oblique.ttf']) {
   typst.addFont(fs.readFileSync(path.join(root, 'build/packs/font', name)));
 }
 typst.setFile('a.typ', '#let x = 1');
 typst.setFile('b.txt', 'text');
-await typst.compile('#import "a.typ": x\n#read("b.txt") #sys.inputs.a #read("missing.txt")');
+await typst.compile('#import "a.typ": x\n#read("b.txt") #sys.inputs.a #read("missing.txt")', { inputs: { a: 'b', c: '' } });
 typst.setFile('a.typ', '#let x = 2');
 typst.setFile('b.txt', new Uint8Array([255, 254]));
 await typst.compile('#import "a.typ": x\n#x');
@@ -62,7 +61,7 @@ for (const [name, source] of Object.entries(features)) {
   const doc = await fresh.compile(source);
   fresh[Symbol.for('tinytypst.engine')].engine.wasm.forget(10);
   if (!doc.ok && name !== 'error') throw new Error(`${name} has errors: ${JSON.stringify(doc.diagnostics)}`);
-  if (doc.ok) for (const options of [{}, { compact: true }]) doc.pages.forEach((page) => page.svg(options));
+  if (doc.ok) for (const options of [{ compact: false }, { compact: true }]) doc.pages.forEach((page) => page.svg(options));
   record(fresh);
 }
 
@@ -73,7 +72,7 @@ for (const source of docs) {
       if (!text.endsWith('#undefined')) throw new Error(`a profile document has errors: ${JSON.stringify(doc.diagnostics)}`);
       continue;
     }
-    for (const options of [{}, { compact: true }, { pretty: true }]) {
+    for (const options of [{ compact: false }, { compact: true }, { compact: false, pretty: true }]) {
       doc.svg(options);
       doc.pages[0].svg(options);
     }

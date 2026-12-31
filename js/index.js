@@ -2,16 +2,16 @@ import { instantiateEngine } from './host.js';
 import { LANGUAGES } from './languages.js';
 
 /** Loads assets that ship with this package. Uses `fetch`, or `fs` in Node. */
-async function loadAsset(base, name) {
+async function loadAsset(name, resolve) {
   let url;
   try {
     // Without a bundler or on some servers, the URL of this file isn't known.
-    url = new URL(name, base());
+    url = resolve(name);
   } catch (cause) {
     throw new Error(`can't load ${name} because its URL is unknown: use the \`assets\` option, or provide it with \`loadModule\` or \`loadResource\``, { cause });
   }
   if (url.protocol === 'file:') {
-    const fs = await import(/* @vite-ignore */ 'node:fs/promises');
+    const fs = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ /* @vite-ignore */ 'node:fs/promises');
     return new Response(await fs.readFile(url));
   }
   const response = await fetch(url);
@@ -33,6 +33,47 @@ const toBytes = (data) =>
     : data instanceof Uint8Array
       ? data
       : new Uint8Array(data);
+
+// Without `new URL('./', import.meta.url)`, because bundlers would replace that.
+const directory = () => import.meta.url.replace(/[^/]*$/, '');
+
+/** Relative URLs are relative to the page, like everywhere else. In Node, to this file. */
+const resolveUrl = (url) => new URL(url, globalThis.location?.href ?? import.meta.url);
+
+const text = new TextDecoder();
+const NEWLINE = /\r\n|[\n\v\f\r\x85\u2028\u2029]/g;
+
+/**
+ * Typst counts in UTF-8. Convert the positions to indices of JavaScript strings,
+ * which editors use as well.
+ */
+function convertPosition(diagnostic, data) {
+  if (diagnostic.start === undefined || !data) return diagnostic;
+  // Typst ignores a byte order mark, and it isn't a part of positions.
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) data = data.subarray(3);
+  const before = text.decode(data.subarray(0, diagnostic.start));
+  const inside = text.decode(data.subarray(diagnostic.start, diagnostic.end));
+  const start = before.length;
+  const end = start + inside.length;
+  const result = { ...diagnostic, start, end };
+  if (diagnostic.line === undefined) return result;
+  let at = start;
+  for (let i = 1; i < diagnostic.column; i++) at -= /[\udc00-\udfff]/.test(before[at - 1]) ? 2 : 1;
+  result.column = start - at + 1;
+  const breaks = [...inside.matchAll(NEWLINE)];
+  const last = breaks.at(-1);
+  result.endLine = diagnostic.line + breaks.length;
+  result.endColumn = last ? inside.length - last.index - last[0].length + 1 : result.column + inside.length;
+  return result;
+}
+
+/** The content of a file in the forms that `files` can have. */
+async function readContent(data) {
+  if (data instanceof Blob) return new Uint8Array(await data.arrayBuffer());
+  if (typeof data === 'string' || data instanceof ArrayBuffer) return data;
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return JSON.stringify(data);
+}
 
 const absolute = (path) => (/^[/@]/.test(path) ? path : `/${path}`);
 
@@ -64,16 +105,20 @@ export function untar(data) {
  */
 export function predictResources(source) {
   const names = [];
+  // Comments and lone dollar signs, like in `"$" + str(price)`, aren't math.
+  const code = source
+    .replace(/\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '')
+    .replace(/\\\$|"[^"$\n]*\$[^"$\n]*"/g, '');
   const add = (condition, ...list) => condition && names.push(...list);
   // With other fonts, the default ones are most likely not needed.
   const text = !/\bfont:/.test(source);
   const raw = /`|\braw\(/.test(source);
   add(text, 'font/LibertinusSerif-Regular.core.otf');
   add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.core.otf');
-  add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.core.otf');
+  add(text && /(^|[\s([])_[^\s_,)]|\bemph\b|"italic"/m.test(code), 'font/LibertinusSerif-Italic.core.otf');
   // Other alphabets are only in the larger partial version of the math font.
   const math = /\b(frak|sans|mono)\(/.test(source) ? '' : /\b(bb|bold|cal|scr)\(/.test(source) ? '.more' : '.core';
-  add(/\$/.test(source), `font/NewCMMath-Book${math}.otf`);
+  add(/\$[^]*\$/.test(code), `font/NewCMMath-Book${math}.otf`);
   add(raw, 'font/DejaVuSansMono.core.ttf');
   const languages = new Set([...source.matchAll(/```([\w+#-]+)|\braw\([^)]*\blang:\s*"([^"]+)"/g)].map((m) => (m[1] ?? m[2]).toLowerCase()));
   for (const name of ['typ', 'typc', 'typm']) languages.delete(name); // These are built in.
@@ -237,30 +282,17 @@ export class Typst {
   #sources = new Map();
   /** The document that can be rendered. */
   #current;
+  /** Files of the project, and those that were just given for the last compilation. */
+  #files = new Map();
+  #given = new Map();
 
-  /**
-   * Load the compiler.
-   *
-   * - `assets`: URL of the directory with the `.wasm` files and packs.
-   * - `wasm`: The engine as a URL, response, bytes, or module.
-   * - `readFile(path)`: Called for project files that weren't added. Returns
-   *   the data, `null` if there is no such file, or `{ directory: true }`.
-   * - `loadPackage(spec)`: Returns the `.tar.gz` for a package.
-   * - `loadResource(name)`: Overrides how packs are loaded.
-   * - `document`: The source of the first document. What it most likely needs is
-   *   then loaded together with the compiler, which is faster.
-   * - `predict`: Set to `false` to only load what is known to be needed.
-   * - `svg`: Default options for rendering, for example `{ compact: true }`.
-   * - `lowMemory`: For servers. Drop what was cached after each compilation and
-   *   export, and export without a copy of the memory.
-   * - `inputs`, `html`: See `configure`.
-   */
+  /** Load the compiler. The options are described in `index.d.ts`. */
   static async load(options = {}) {
     const self = new Typst();
     // Only needed if something isn't provided by the caller.
-    const base = () => new URL(options.assets ?? './', import.meta.url);
+    const asset = (name) => new URL(name, options.assets === undefined ? directory() : resolveUrl(options.assets));
     self.#options = {
-      loadResource: async (name) => new Uint8Array(await (await loadAsset(base, `packs/${name}`)).arrayBuffer()),
+      loadResource: async (name) => new Uint8Array(await (await loadAsset(`packs/${name}`, asset)).arrayBuffer()),
       loadPackage: async (spec) => {
         const [, namespace, name, version] = /^@([^/]+)\/([^:]+):(.+)$/.exec(spec);
         const response = await fetch(`https://packages.typst.org/${namespace}/${name}-${version}.tar.gz`);
@@ -268,20 +300,30 @@ export class Typst {
         if (!response.ok) throw new Error(`failed to load ${spec}: HTTP ${response.status}`);
         return response;
       },
-      loadModule: async (name) => compileModule(await loadAsset(base, name)),
+      loadModule: async (name) => compileModule(await loadAsset(name, asset)),
       ...options,
     };
     const { loadModule } = self.#options;
     // Load what the first document needs at the same time as the compiler.
     if (options.document) for (const name of predictResources(options.document)) self.#fetch(name).catch(() => {});
+    const loads = Promise.all(
+      (options.fonts ?? []).map(async (font) =>
+        typeof font === 'string' || font instanceof URL
+          ? new Uint8Array(await (await loadAsset(font, resolveUrl)).arrayBuffer())
+          : readContent(font),
+      ),
+    );
+    loads.catch(() => {}); // It is reported below.
     let { wasm } = options;
     if (wasm === undefined) wasm = await loadModule('tinytypst.wasm');
-    else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(() => import.meta.url, wasm));
+    else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(wasm, resolveUrl));
     else if (wasm instanceof Response) wasm = await compileModule(wasm);
     else if (!(wasm instanceof WebAssembly.Module)) wasm = await WebAssembly.compile(wasm);
-    const { inputs, html } = options;
+    const { inputs, html, files = {} } = options;
     if (inputs || html) self.#shared.config = { inputs, html };
     self.#main = await new Host(self.#shared, wasm, new Parts(loadModule)).start();
+    for (const [path, data] of Object.entries(files)) if (data != null) self.setFile(path, await readContent(data));
+    for (const font of await loads) self.addFont(font);
     return self;
   }
 
@@ -319,23 +361,63 @@ export class Typst {
     });
   }
 
-  /** Set `sys.inputs` and enable the experimental HTML feature. */
-  configure({ inputs = {}, html = false } = {}) {
-    this.#shared.config = { inputs, html };
-    this.#main.attempt(() => this.#main.configure(this.#shared.config));
+  /** Set `sys.inputs`, if they are not the current ones. */
+  #configure(inputs) {
+    const config = { inputs: { ...this.#options.inputs, ...inputs }, html: !!this.#options.html };
+    const current = this.#shared.config ?? { inputs: {} };
+    if (JSON.stringify(Object.entries(config.inputs)) === JSON.stringify(Object.entries(current.inputs ?? {}))) return;
+    this.#shared.config = config;
+    this.#main.attempt(() => this.#main.configure(config));
   }
 
   /** Add or change a file. */
   setFile(path, data) {
     path = absolute(path);
-    this.#main.changeFile(path, toBytes(data), 1);
-    if (typeof data === 'string' && /\.typ$/.test(path)) this.#sources.set(path, data);
+    this.#files.set(path, data);
+    this.#given.delete(path);
+    this.#writeFile(path, data);
   }
 
   /** Forget a file. */
   removeFile(path) {
-    this.#sources.delete(absolute(path));
-    this.#main.changeFile(absolute(path), new Uint8Array(), 2);
+    path = absolute(path);
+    this.#files.delete(path);
+    this.#given.delete(path);
+    this.#forgetFile(path);
+  }
+
+  #writeFile(path, data) {
+    this.#main.changeFile(path, toBytes(data), 1);
+    if (typeof data === 'string' && /\.typ$/.test(path)) this.#sources.set(path, data);
+  }
+
+  #forgetFile(path) {
+    this.#sources.delete(path);
+    this.#main.changeFile(path, new Uint8Array(), 2);
+  }
+
+  /** Have exactly these files, in addition to those of the project. */
+  async #giveFiles(files = {}) {
+    const next = new Map();
+    for (const [path, data] of Object.entries(files)) {
+      if (data == null) continue;
+      // Blobs can't change, so there is no need to read them again.
+      const last = this.#given.get(absolute(path));
+      const known = data instanceof Blob && last?.source === data;
+      next.set(absolute(path), known ? last : { source: data, content: await readContent(data) });
+    }
+    for (const path of this.#given.keys()) {
+      if (next.has(path)) continue;
+      if (this.#files.has(path)) this.#writeFile(path, this.#files.get(path));
+      else this.#forgetFile(path);
+    }
+    for (const [path, file] of next) {
+      // Bytes may have been changed in place.
+      const last = this.#given.get(path);
+      if (file === last || (typeof file.content === 'string' && file.content === last?.content)) continue;
+      this.#writeFile(path, file.content);
+    }
+    this.#given = next;
   }
 
   /** Add a font file (OTF, TTF or a collection). Returns how many fonts it has. */
@@ -357,12 +439,15 @@ export class Typst {
    * Compile a document. Takes the source text, or `{ main: path }`.
    * Resolves to `{ ok, pages, diagnostics, svg(), pdf() }`.
    */
-  compile(input, { date = new Date() } = {}) {
+  compile(input, { date = new Date(), files, inputs, signal } = {}) {
     return this.#exclusive(async () => {
+      signal?.throwIfAborted();
+      this.#configure(inputs);
+      await this.#giveFiles(files);
       const host = this.#main;
       // Let the background load finish if compilations directly follow another.
       if (!host.complete && host.parts.requested) await new Promise((resolve) => setTimeout(resolve));
-      const defaults = { pretty: false, compact: false, gap: 0, ...this.#options.svg };
+      const defaults = { pretty: false, compact: true, gap: 0, ...this.#options.svg };
       const render = ({ wasm, read }, page, { pretty, compact, gap }) =>
         read(wasm.svg(page ?? -1, pretty, compact, gap));
       let early;
@@ -390,7 +475,7 @@ export class Typst {
       this.#loadRest();
       return {
         ok: report.pages.length > 0,
-        diagnostics: report.diagnostics,
+        diagnostics: this.#convert(report.diagnostics),
         pages: report.pages.map(([width, height], i) => ({ width, height, svg: (o) => svg(i, o) })),
         /** All pages in one SVG. */
         svg: (options) => svg(undefined, options),
@@ -401,13 +486,20 @@ export class Typst {
   }
 
   /** Compile a document to HTML. Requires `html: true` when loading. */
-  compileHtml(input, { date = new Date(), pretty = false } = {}) {
+  compileHtml(input, { date = new Date(), files, inputs, signal, pretty = false } = {}) {
     return this.#exclusive(async () => {
+      signal?.throwIfAborted();
+      this.#configure(inputs);
+      await this.#giveFiles(files);
       const report = await this.#run(this.#main, input, date, ({ json, wasm }) => json(wasm.compile_html(pretty)));
       this.#current = undefined;
       this.#loadRest();
-      return { ok: report.html !== undefined, ...report };
+      return { ok: report.html !== undefined, ...report, diagnostics: this.#convert(report.diagnostics) };
     });
+  }
+
+  #convert(diagnostics) {
+    return diagnostics.map((d) => convertPosition(d, this.#shared.files.get(d.path)?.[0]));
   }
 
   #exportPdf(document, options) {
@@ -427,7 +519,9 @@ export class Typst {
         }, EXPORT);
       }
       if (result.data) return result.data;
-      const messages = result.report.diagnostics.filter((d) => d.severity === 'error');
+      const messages = result.report.diagnostics
+        .filter((d) => d.severity === 'error')
+        .map((d) => convertPosition(d, document.shared.files.get(d.path)?.[0]));
       throw Object.assign(new Error(messages.map((d) => d.message).join('\n')), { diagnostics: messages });
     });
   }
@@ -489,7 +583,7 @@ export class Typst {
   /** Compile, and load what is needed for it. `needed` is how many parts that can be. */
   async #run(host, input, date, compile, needed = COMPILE) {
     let main = '/main.typ';
-    if (typeof input === 'string') this.setFile(main, input);
+    if (typeof input === 'string') this.#writeFile(main, input);
     else main = absolute(input.main);
     if (this.#options.predict !== false && host === this.#main) {
       for (const [path, source] of this.#sources) {
@@ -550,7 +644,7 @@ export class Typst {
       const data = await readFile?.(path);
       if (data == null) return host.changeFile(path, new Uint8Array(), 0);
       if (data.directory) return host.changeFile(path, new Uint8Array(), 3);
-      return host.changeFile(path, toBytes(data), 1);
+      return host.changeFile(path, toBytes(await readContent(data)), 1);
     }
     if (name.startsWith('package/')) {
       const spec = name.slice(8);

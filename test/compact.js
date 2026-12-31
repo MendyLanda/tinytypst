@@ -11,7 +11,7 @@ const typst = await Typst.load();
 const pages = [];
 for (const file of ['bench/profile/common.typ', 'bench/profile/more.typ', 'bench/docs/paper.typ']) {
   const doc = await typst.compile(fs.readFileSync(path.join(root, file), 'utf8'));
-  for (const page of doc.pages.slice(0, 3)) pages.push([file, page.svg(), page.svg({ compact: true })]);
+  for (const page of doc.pages.slice(0, 3)) pages.push([file, page.svg({ compact: false }), page.svg()]);
 }
 await Promise.all(
   ['chromium', 'firefox', 'webkit'].map(async (name) => {
