@@ -14,7 +14,7 @@ const pdf = await doc.pdf(); // Loads more code when it is first used
 ```
 
 SVGs are exactly those of Typst by default. With `Typst.load({ svg: { compact:
-true } })`, they look the same, but are less than half the size.
+true } })`, they look the same, but are about half the size for long documents.
 
 Serve `dist/` as it is, with compression (brotli or gzip) also for `.wasm`,
 `.otf` and the files in `packs/`. Compile in a worker to keep the page responsive;
