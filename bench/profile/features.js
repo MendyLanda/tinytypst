@@ -68,6 +68,7 @@ export const features = {
   sorted: '#(3,1,2).sorted()',
   html: '#sys.version',
   mathStyles: '$ bb(R) cal(F) bold(x) upright(d) x\' y\'\' hat(a) dot(b) arrow(c) overline(d) $',
+  mathLetters: '$bb(R)^n cal(L)_1 scr(F) frak(g) sans(x) mono(y) bold(upright(A)) italic(b) bold(alpha) bb(1) cal(A)^* $',
   mathDelims: '$ (a/b) [c] {d} |e| ||f|| floor(g) ceil(h) lr(size: #150%, (x)) $',
   mathOps: '$ integral_a^b f dif x, product_i, lim_(n -> oo), max_x, partial/(partial x), nabla, forall x in RR, exists y, A subset.eq B, a times b, c dot d, e != f <= g >= h approx i $',
   mathMore: '$ underbrace(a + b, "sum") overbrace(c, d) binom(n, k) root(3, x) stretch(->)^"text" cases(1 "if" x, 2 "else") mat(delim: "[", 1, dots.h; dots.v, 2) $ <eq> #set math.equation(numbering: "(1)")\n$ x $ <b> @b',

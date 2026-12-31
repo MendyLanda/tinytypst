@@ -446,3 +446,35 @@ test('math fonts have a middle version', async () => {
   assert.deepEqual(complete.fonts, ['core.otf', 'more.otf', 'otf']);
   assert.equal(step.svg, guess.svg);
 });
+
+test('common math and code need no complete fonts and one pass', async () => {
+  const dist = path.resolve(import.meta.dirname, '../dist');
+  const { predictResources } = await import('../dist/index.js');
+  const wasm = await WebAssembly.compile(fs.readFileSync(path.join(dist, 'tinytypst.wasm')));
+  const code = (lang, text) => `\`\`\`${lang}\n${text}\n\`\`\``;
+  for (const source of ['$bold(x) + bold(A) + bold(alpha) + bold(1)$', '$bb(R)^n cal(L) scr(F)$', '`x`', code('python', 'x = 1 # c'), code('', 'plain'), code('html', '<style>a { color: red }</style>')]) {
+    const names = [];
+    const typst = await Typst.load({
+      wasm,
+      background: false,
+      loadModule: (name) => assert.fail(`${source} needs ${name}`),
+      loadResource: (name) => (names.push(name), fs.readFileSync(path.join(dist, 'packs', name))),
+    });
+    assert.equal((await typst.compile(source)).ok, true);
+    const predicted = predictResources(source);
+    // Which languages are embedded in others is only known after looking at the code.
+    const extra = names.filter((name) => !predicted.includes(name) && !(source.includes('html') && name.startsWith('syntax/')));
+    assert.deepEqual(extra, [], source);
+    assert.ok(!names.some((name) => name.endsWith('Book.otf')), source);
+  }
+});
+
+test('a replaced instance gets what was already downloaded', async () => {
+  const packs = path.resolve(import.meta.dirname, '../dist/packs');
+  const names = [];
+  const typst = await Typst.load({ background: false, loadResource: (name) => (names.push(name), fs.readFileSync(path.join(packs, name))) });
+  // YAML is in the deferred part, so this replaces the instance.
+  const doc = await typst.compile('$cal(F)$ #yaml(bytes("a: 1")).a');
+  assert.deepEqual(doc.diagnostics, []);
+  assert.deepEqual(names.sort(), ['font/LibertinusSerif-Regular.core.otf', 'font/NewCMMath-Book.more.otf']);
+});
