@@ -17,6 +17,7 @@ typst-utils = { path = "vendor/typst/crates/typst-utils" }
 hypher = { path = "vendor/crates-io/hypher" }
 hayagriva = { path = "vendor/crates-io/hayagriva" }
 moxcms = { path = "vendor/crates-io/moxcms" }
+ttf-parser = { path = "vendor/crates-io/ttf-parser" }
 wasmi = { path = "crates/wasmi-shim" }
 
 [profile.release]

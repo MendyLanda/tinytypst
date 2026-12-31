@@ -28,6 +28,16 @@ const PROTOCOL = [
   'wasm_minimal_protocol_write_args_to_buffer',
 ];
 
+/**
+ * Thrown when the engine calls code that hasn't been loaded yet. The instance
+ * can't be used afterwards because the call was aborted midway.
+ */
+export class DeferredCode extends Error {}
+
+const notLoaded = () => {
+  throw new DeferredCode('this code has not been loaded yet');
+};
+
 function slots() {
   const items = [];
   return {
@@ -98,6 +108,7 @@ export async function instantiateEngine(module) {
       try {
         return instances.add(new WebAssembly.Instance(modules.get(id), object));
       } catch (e) {
+        if (e instanceof DeferredCode) throw e;
         error = e instanceof WebAssembly.RuntimeError ? trapMessage(e) : e.message;
         return -1;
       }
@@ -109,6 +120,7 @@ export async function instantiateEngine(module) {
         new DataView(wasm.memory.buffer).setInt32(result, code, true);
         return 0;
       } catch (e) {
+        if (e instanceof DeferredCode) throw e;
         error = trapMessage(e);
         return -1;
       }
@@ -152,14 +164,14 @@ export async function instantiateEngine(module) {
     },
 
     pdf_open(ptr, len) {
-      const { pdf } = extra;
+      const { pdfimage: pdf } = extra;
       if (!pdf) return -3;
       const target = pdf.alloc(len);
       new Uint8Array(pdf.memory.buffer, target, len).set(bytes(ptr, len));
       return pdf.open(target, len);
     },
     pdf_info(id, page, ptr) {
-      const { pdf } = extra;
+      const { pdfimage: pdf } = extra;
       const count = pdf.page_count(id);
       let result;
       if (page === -1) result = [count, pdf.has_ocgs(id)];
@@ -169,14 +181,20 @@ export async function instantiateEngine(module) {
       return 0;
     },
     pdf_svg(id, page) {
-      const { pdf } = extra;
+      const { pdfimage: pdf } = extra;
       const len = pdf.convert(id, page);
       out = new Uint8Array(pdf.memory.buffer, pdf.output(), len).slice();
       return len;
     },
   };
 
-  wasm = (await WebAssembly.instantiate(module, { tiny: imports })).exports;
+  // The build moves rarely used functions into a second module, and puts
+  // imported placeholders in their place until that one is there.
+  const placeholders = {};
+  for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+    if (from !== 'tiny') (placeholders[from] ??= {})[name] = notLoaded;
+  }
+  wasm = (await WebAssembly.instantiate(module, { tiny: imports, ...placeholders })).exports;
 
   /** Copy data into the engine, which takes ownership of it. */
   const pass = (data) => {
@@ -191,8 +209,19 @@ export async function instantiateEngine(module) {
     wasm,
     pass,
     read,
+    readBytes: (len) => bytes(wasm.output(), len >>> 0).slice(),
     json: (len) => JSON.parse(read(len)),
     provide: (name, data) => wasm.provide(...pass(name), ...pass(data)),
+    /** Whether some of the code is in another module. */
+    split: Object.keys(placeholders).length > 0,
+    /** Add the code that was left out. */
+    async loadDeferred(module) {
+      const primary = {};
+      for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+        (primary[from] ??= {})[name] = from === 'tiny' ? imports[name] : wasm[name];
+      }
+      await WebAssembly.instantiate(module, primary);
+    },
     async setModule(name, module) {
       extra[name] = (await WebAssembly.instantiate(module, {})).exports;
     },

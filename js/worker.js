@@ -3,20 +3,25 @@
 //   const worker = new Worker(new URL('tinytypst/worker.js', import.meta.url), { type: 'module' });
 //   worker.postMessage({ id: 1, type: 'load', options: {} });
 //   worker.postMessage({ id: 2, type: 'file', path: '/data.csv', data });
-//   worker.postMessage({ id: 3, type: 'compile', input: '= Hello' });
+//   worker.postMessage({ id: 3, type: 'compile', input: '= Hello', svg: { compact: true } });
+//   worker.postMessage({ id: 4, type: 'pdf', options: {} });
 //
 // Each message is answered with { id, result } or { id, error }.
 import { Typst } from './index.js';
 
 let typst;
+let current;
 const handlers = {
   load: async ({ options }) => void (typst = Typst.load(options), await typst),
   file: async ({ path, data }) => (await typst).setFile(path, data),
   font: async ({ data }) => (await typst).addFont(data),
-  async compile({ input, options }) {
-    const { ok, diagnostics, pages } = await (await typst).compile(input, options);
-    return { ok, diagnostics, pages: pages.map(({ width, height, svg }) => ({ width, height, svg: svg() })) };
+  async compile({ input, options, svg }) {
+    current = await (await typst).compile(input, options);
+    const { ok, diagnostics, pages } = current;
+    return { ok, diagnostics, pages: pages.map((p) => ({ width: p.width, height: p.height, svg: p.svg(svg) })) };
   },
+  // Exports the document that was compiled last.
+  pdf: ({ options }) => current.pdf(options),
   html: async ({ input, options }) => (await typst).compileHtml(input, options),
 };
 

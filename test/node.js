@@ -38,7 +38,7 @@ if (isMainThread) {
     for (const p of problems) console.log(`  ${p.slice(0, 1800)}`);
   }
   console.log(
-    `${total.passed}/${total.tests} passed; checked ${total.svg} SVG hashes, ${total.html} HTML hashes, ` +
+    `${total.passed}/${total.tests} passed; checked ${total.svg} SVG hashes, ${total.html} HTML hashes, ${total.pdf} PDF hashes, ` +
       `${total.diagnostics} diagnostics in ${((performance.now() - start) / 1000).toFixed(1)}s`,
   );
   process.exitCode = total.passed === total.tests ? 0 : 1;
@@ -47,10 +47,11 @@ if (isMainThread) {
   const wasmDir = path.join(root, 'build/suite');
   const packages = path.join(typstRepo, 'tests/packages');
   const hashes = Object.fromEntries(
-    ['svg', 'html'].map((k) => [k, parseHashes(fs.readFileSync(path.join(typstRepo, `tests/ref/${k}/hashes.txt`), 'utf8'))]),
+    ['svg', 'html', 'pdf'].map((k) => [k, parseHashes(fs.readFileSync(path.join(typstRepo, `tests/ref/${k}/hashes.txt`), 'utf8'))]),
   );
   Object.assign(hashes.svg, parseHashes(fs.readFileSync(path.join(root, 'test/extra/svg-hashes.txt'), 'utf8')));
   const env = {
+    pdf: true,
     wasm: read(wasmDir, 'tinytypst.wasm'),
     fonts: read(wasmDir, 'fonts.bin'),
     loadModule: (name) => WebAssembly.compile(read(wasmDir, name)),

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+mod partial;
+
 use citationberg::{IndependentStyle, Locale, Style};
 use icu_provider::prelude::*;
 use icu_segmenter::provider::{Baked, LstmData, SegmenterLstmAutoV1};
@@ -39,7 +41,7 @@ fn main() {
     let mut manifest = vec![];
     fs::create_dir_all(out.join("font")).unwrap();
     for data in typst_assets::fonts() {
-        add_font(out, &mut manifest, data);
+        add_font(out, &mut manifest, data, true);
     }
     fs::write(out.join("../fonts.bin"), cbor(&manifest)).unwrap();
 
@@ -47,7 +49,7 @@ fn main() {
     #[cfg(feature = "suite")]
     {
         for data in typst_dev_assets::fonts() {
-            add_font(&out.join("../suite"), &mut manifest, data);
+            add_font(&out.join("../suite"), &mut manifest, data, false);
         }
         fs::write(out.join("../suite/fonts.bin"), cbor(&manifest))
             .unwrap();
@@ -97,13 +99,17 @@ fn write_styles(archive: &Path, out: &Path) {
     println!("verified {count} citation styles and locales for {} languages", languages.len());
 }
 
-fn cbor(manifest: &[(String, u32, FontInfo)]) -> Vec<u8> {
+/// Resource, index, metadata, and the identity of the font if there is a partial
+/// version of it.
+type Entry = (String, u32, FontInfo, Option<(u64, u64)>);
+
+fn cbor(manifest: &[Entry]) -> Vec<u8> {
     let mut out = vec![];
     ciborium::into_writer(manifest, &mut out).unwrap();
     out
 }
 
-fn add_font(out: &Path, manifest: &mut Vec<(String, u32, FontInfo)>, data: &[u8]) {
+fn add_font(out: &Path, manifest: &mut Vec<Entry>, data: &[u8], partial: bool) {
     let infos: Vec<_> = FontInfo::iter(data).collect();
     let name = typst_library::foundations::Bytes::new(data.to_vec());
     let font = typst_library::text::Font::new(name, 0).unwrap();
@@ -115,7 +121,14 @@ fn add_font(out: &Path, manifest: &mut Vec<(String, u32, FontInfo)>, data: &[u8]
     }
     fs::create_dir_all(out.join("font")).unwrap();
     fs::write(out.join(&resource), data).unwrap();
+    let identity = partial.then(|| {
+        let math = infos[0].flags.contains(typst_library::text::FontFlags::MATH);
+        let name = tinyres::partial_font(&resource);
+        fs::write(out.join(name), partial::partial(data, math)).unwrap();
+        let identity = font.data().identity();
+        ((identity >> 64) as u64, identity as u64)
+    });
     for (i, info) in infos.into_iter().enumerate() {
-        manifest.push((resource.clone(), i as u32, info));
+        manifest.push((resource.clone(), i as u32, info, identity));
     }
 }

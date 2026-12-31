@@ -77,7 +77,7 @@ if (process.argv[1] === import.meta.filename) {
         for (const { counts } of results) for (const k in counts) total[k] = (total[k] ?? 0) + counts[k];
         console.log(
           `${name} ${browser.version()}: ${total.passed}/${total.tests} passed; checked ${total.svg} SVG hashes, ` +
-            `${total.html} HTML hashes, ${total.diagnostics} diagnostics in ${((performance.now() - start) / 1000).toFixed(1)}s`,
+            `${total.html} HTML hashes, ${total.pdf} PDF hashes, ${total.diagnostics} diagnostics in ${((performance.now() - start) / 1000).toFixed(1)}s`,
         );
         for (const { name: test, problems } of results.flatMap((r) => r.failures).slice(0, 40)) {
           console.log(`FAIL [${name}] ${test}\n  ${problems.join('\n  ').slice(0, 900)}`);

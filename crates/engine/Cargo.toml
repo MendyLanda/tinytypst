@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [features]
 # PDF export. Built as a separate module that is only loaded for exporting.
-pdf = ["dep:typst-pdf", "typst-svg/hayro"]
+pdf = ["dep:typst-pdf", "dep:serde", "typst-svg/hayro"]
 # Replaces the standard library with that of Typst's test suite.
 suite = ["dep:typst-library", "dep:typst-utils"]
 
@@ -27,3 +27,5 @@ typst-svg = { workspace = true }
 ciborium = "0.2.1"
 comemo = "0.5.1"
 pxfm = "0.1.24"
+serde = { version = "1", optional = true }
+ttf-parser = "0.25.0"

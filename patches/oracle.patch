@@ -1,5 +1,5 @@
 diff --git a/tests/src/run.rs b/tests/src/run.rs
-index 9e0b80c..3875543 100644
+index 9e0b80c..f0caf6d 100644
 --- a/tests/src/run.rs
 +++ b/tests/src/run.rs
 @@ -143,6 +143,7 @@ impl<'a> Runner<'a> {
@@ -29,7 +29,7 @@ index 9e0b80c..3875543 100644
  
          if let Err(errors) = &live {
              if errors.is_empty() {
-@@ -875,3 +879,110 @@ mod eval {
+@@ -875,3 +879,113 @@ mod eval {
          diags
      }
  }
@@ -98,13 +98,16 @@ index 9e0b80c..3875543 100644
 +        let main = world.source(world.main()).unwrap();
 +        let on = |s: TestStages| test.attrs.implied_stages().intersects(s);
 +        write(format!(
-+            "{{\"kind\":\"test\",\"name\":{},\"path\":{},\"text\":{},\"empty\":{},\"svg\":{},\"pdf\":{},\"html\":{},\"bundle\":{},{}}}\n",
++            "{{\"kind\":\"test\",\"name\":{},\"path\":{},\"text\":{},\"empty\":{},\"svg\":{},\"pdf\":{},\"pdfStandards\":[{}],\"html\":{},\"bundle\":{},{}}}\n",
 +            quote(&test.name),
 +            quote(main.id().get().vpath().get_with_slash()),
 +            quote(main.text()),
 +            test.attrs.empty,
 +            on(TestOutput::Svg.into()),
 +            on(TestOutput::Pdf.into()),
++            test.attrs.pdf_standard.iter()
++                .map(|s| quote(&serde_yaml::to_string(s).unwrap().trim().replace('\'', "")))
++                .collect::<Vec<_>>().join(","),
 +            on(TestTarget::Html.into()),
 +            on(TestTarget::Bundle.into()),
 +            diags(world, w),

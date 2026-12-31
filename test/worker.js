@@ -8,14 +8,16 @@ const get = async (url) => {
 const bytes = async (url) => new Uint8Array(await (await get(url)).arrayBuffer());
 
 onmessage = async ({ data: { tests, packageFiles } }) => {
-  const [svg, extra, html, wasm, fonts] = await Promise.all([
+  const [svg, extra, html, pdf, wasm, fonts] = await Promise.all([
     get('/typst/tests/ref/svg/hashes.txt').then((r) => r.text()),
     get('/test/extra/svg-hashes.txt').then((r) => r.text()),
     get('/typst/tests/ref/html/hashes.txt').then((r) => r.text()),
+    get('/typst/tests/ref/pdf/hashes.txt').then((r) => r.text()),
     bytes('/build/suite/tinytypst.wasm'),
     bytes('/build/suite/fonts.bin'),
   ]);
   const env = {
+    pdf: true,
     wasm,
     fonts,
     loadModule: async (name) => WebAssembly.compile(await bytes(`/build/suite/${name}`)),
@@ -29,5 +31,5 @@ onmessage = async ({ data: { tests, packageFiles } }) => {
     },
     packageFiles: await Promise.all(packageFiles.map(async ([name, url]) => [name, await bytes(url)])),
   };
-  postMessage(await runTests(tests, { svg: { ...parseHashes(svg), ...parseHashes(extra) }, html: parseHashes(html) }, env));
+  postMessage(await runTests(tests, { svg: { ...parseHashes(svg), ...parseHashes(extra) }, html: parseHashes(html), pdf: parseHashes(pdf) }, env));
 };

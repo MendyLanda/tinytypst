@@ -24,13 +24,20 @@ use typst_html::{HtmlDocument, HtmlOptions};
 use typst_layout::PagedDocument;
 use typst_svg::SvgOptions;
 
+mod allocator;
+mod glyphs;
 mod math;
+#[cfg(feature = "pdf")]
+mod pdf;
 #[cfg(feature = "suite")]
 mod suite;
 
 /// Metadata for the default fonts, so that fonts can be selected without
 /// having been loaded.
 static DEFAULT_FONTS: &[u8] = include_bytes!("../../../build/fonts.bin");
+
+#[global_allocator]
+static ALLOCATOR: allocator::Allocator = allocator::Allocator::new();
 
 thread_local! {
     static ENGINE: RefCell<Engine> = RefCell::new(Engine::new());
@@ -40,6 +47,8 @@ thread_local! {
 struct Engine {
     world: HostWorld,
     paged: Option<PagedDocument>,
+    #[cfg(feature = "pdf")]
+    pdf: Vec<u8>,
 }
 
 struct HostWorld {
@@ -56,6 +65,9 @@ struct FontSlot {
     /// The resource with the font's data.
     resource: String,
     index: u32,
+    /// If there is a partial version of the font, the identity of the complete
+    /// data. Both versions count as the same font.
+    partial: Option<u128>,
     font: OnceLock<Font>,
 }
 
@@ -78,7 +90,12 @@ impl Engine {
             now: None,
         };
         world.add_fonts(DEFAULT_FONTS);
-        Self { world, paged: None }
+        Self {
+            world,
+            paged: None,
+            #[cfg(feature = "pdf")]
+            pdf: vec![],
+        }
     }
 }
 
@@ -98,11 +115,16 @@ impl HostWorld {
     /// Register fonts whose data will be requested when it is needed. The
     /// manifest has the name of the resource, the index, and the metadata.
     fn add_fonts(&mut self, manifest: &[u8]) {
-        let fonts: Vec<(String, u32, FontInfo)> = ciborium::from_reader(manifest).unwrap();
+        let fonts: Vec<(String, u32, FontInfo, Option<(u64, u64)>)> =
+             ciborium::from_reader(manifest).unwrap();
         let mut book = (*self.book).clone();
-        for (resource, index, info) in fonts {
+        for (resource, index, info, partial) in fonts {
             book.push(info);
-            self.fonts.push(FontSlot { resource, index, font: OnceLock::new() });
+            // Exported PDFs should have complete fonts to make subsets from.
+            let partial = partial
+                .filter(|_| !cfg!(feature = "pdf"))
+                .map(|(hi, lo)| u128::from(hi) << 64 | u128::from(lo));
+            self.fonts.push(FontSlot { resource, index, partial, font: OnceLock::new() });
         }
         self.book = LazyHash::new(book);
     }
@@ -193,8 +215,15 @@ impl World for HostWorld {
         if let Some(font) = slot.font.get() {
             return Some(font.clone());
         }
-        let data = tinyres::get(&slot.resource)?;
-        let font = Font::new(Bytes::new(data), slot.index)?;
+        let data = match (tinyres::peek(&slot.resource), slot.partial) {
+            (Some(data), _) => Bytes::new(data),
+            (None, None) => Bytes::new(tinyres::get(&slot.resource)?),
+            (None, Some(identity)) => {
+                let name = tinyres::partial_font(&slot.resource);
+                Bytes::with_identity(tinyres::get(&name)?, identity)
+            }
+        };
+        let font = Font::new(data, slot.index)?;
         Some(slot.font.get_or_init(|| font).clone())
     }
 
@@ -211,18 +240,23 @@ impl World for HostWorld {
                 now + offset as i64
             }
         };
-        // Civil date from days since the epoch.
-        let z = secs.div_euclid(86400) + 719468;
-        let era = z.div_euclid(146097);
-        let doe = z.rem_euclid(146097);
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = yoe + era * 400 + i64::from(month <= 2);
-        Datetime::from_ymd(year as i32, month as u8, day as u8)
+        let (year, month, day) = civil(secs.div_euclid(86400));
+        Datetime::from_ymd(year, month, day)
     }
+}
+
+/// The date for a number of days since the epoch.
+fn civil(days: i64) -> (i32, u8, u8) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year as i32, month as u8, day as u8)
 }
 
 /// Parse `/path` or `@namespace/name:version/path`.
@@ -267,6 +301,14 @@ extern "C" fn output() -> *const u8 {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn provide(name: *mut u8, name_len: usize, data: *mut u8, len: usize) {
     let (name, data) = unsafe { (take_string(name, name_len), take_bytes(data, len)) };
+    if name.starts_with("font/") {
+        // Replace the partial version of the font.
+        ENGINE.with_borrow_mut(|engine| {
+            for slot in engine.world.fonts.iter_mut().filter(|s| s.resource == name) {
+                slot.font = OnceLock::new();
+            }
+        });
+    }
     tinyres::provide(name, data);
 }
 
@@ -283,6 +325,7 @@ unsafe extern "C" fn add_font(data: *mut u8, len: usize) -> usize {
             world.fonts.push(FontSlot {
                 resource: String::new(),
                 index: font.index(),
+                partial: None,
                 font: font.into(),
             });
             count += 1;
@@ -378,6 +421,9 @@ extern "C" fn compile() -> usize {
     ENGINE.with_borrow_mut(|engine| {
         engine.paged = None;
         let Warned { output, warnings } = typst::compile::<PagedDocument>(&engine.world);
+        if let Ok(doc) = &output {
+            glyphs::check(doc);
+        }
         if let Some(len) = report_missing() {
             return len;
         }
@@ -421,10 +467,10 @@ extern "C" fn compile_html(pretty: bool) -> usize {
 /// Render a page of the compiled document, or all of them if out of bounds.
 /// An empty output means that resources are missing.
 #[unsafe(no_mangle)]
-extern "C" fn svg(page: usize, pretty: bool, gap: f64) -> usize {
+extern "C" fn svg(page: usize, pretty: bool, compact: bool, gap: f64) -> usize {
     ENGINE.with_borrow(|engine| {
         let Some(doc) = &engine.paged else { return give("") };
-        let options = SvgOptions { pretty, ..Default::default() };
+        let options = SvgOptions { pretty, compact, ..Default::default() };
         let svg = match doc.pages().get(page) {
             Some(page) => typst_svg::svg(page, &options),
             None => typst_svg::svg_merged(doc, &options, Abs::pt(gap)),
@@ -447,6 +493,7 @@ fn report_missing() -> Option<usize> {
         return None;
     }
     comemo::evict(0);
+    glyphs::reset();
     let mut json = String::from("{\"missing\":[");
     for (i, name) in missing.iter().enumerate() {
         if i > 0 {

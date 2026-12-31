@@ -8,26 +8,33 @@
 
 import { Typst } from '../js/index.js';
 
-// The only difference that is allowed: The official runner stores packages in
-// this directory, so that's where it says that it searched for their files.
+// Differences that are allowed because messages refer to the environment: The
+// official runner stores packages in this directory, so that's where it says that
+// it searched for their files. Internal errors have locations in Rust code.
 const native = (message) =>
-  message.replace(/\(searched at @test\/([^:]+):([^/]+)\//, '(searched at tests/packages/$1-$2/');
+  message
+    .replace(/\(searched at @test\/([^:]+):([^/]+)\//, '(searched at tests/packages/$1-$2/')
+    .replace(/^(internal error: .*) \(occurred at .*\)$/, '$1');
+const nativeHints = (hints) => hints.filter((h) => !h.includes('RUST_BACKTRACE'));
 
 const list = (diagnostics, severity) =>
   JSON.stringify(
     diagnostics
       .filter((d) => d.severity === severity)
-      .map((d) => [d.path ?? '', d.start ?? -1, d.end ?? -1, native(d.message), d.hints]),
+      .map((d) => [d.path ?? '', d.start ?? -1, d.end ?? -1, native(d.message), nativeHints(d.hints)]),
   );
 
 // The oracle has Rust's debug formatting of paths.
 const plain = (diags) =>
-  JSON.stringify(diags.map(([path, ...rest]) => [path.replaceAll('"', ''), ...rest]));
+  JSON.stringify(
+    diags.map(([path, start, end, message, hints]) => [path.replaceAll('"', ''), start, end, native(message), nativeHints(hints)]),
+  );
 
 export async function runTests(tests, hashes, env, onResult = () => {}) {
   const failures = [];
-  const counts = { tests: 0, passed: 0, svg: 0, html: 0, diagnostics: 0 };
-  let typst, engine;
+  const counts = { tests: 0, passed: 0, svg: 0, html: 0, pdf: 0, diagnostics: 0 };
+  let typst, internal;
+  const engine = new Proxy({}, { get: (_, key) => internal.engine[key] });
   const start = async () => {
     typst = await Typst.load({
       wasm: env.wasm,
@@ -37,9 +44,10 @@ export async function runTests(tests, hashes, env, onResult = () => {}) {
       loadPackage: () => null,
       predict: false, // Test that everything works without having been loaded.
     });
-    engine = typst[Symbol.for('tinytypst.engine')];
+    internal = typst[Symbol.for('tinytypst.engine')];
+    internal.setFonts(env.fonts);
+    await typst.ready();
     engine.wasm.set_panic_hook();
-    engine.wasm.set_fonts(...engine.pass(env.fonts));
     for (const [path, data] of env.packageFiles) typst.setFile(path, data);
   };
   await start();
@@ -69,20 +77,39 @@ export async function runTests(tests, hashes, env, onResult = () => {}) {
     try {
       typst.setFile(test.path, test.text);
       const main = { main: test.path };
-      compare('eval', await engine.run(main, date, () => json(engine.wasm.eval())), test);
+      compare('eval', await internal.run(main, date, () => json(engine.wasm.eval())), test);
       if (test.compile.Paged) {
-        const report = await engine.run(main, date, () => json(engine.wasm.compile()));
+        const report = await internal.run(main, date, () => json(engine.wasm.compile()));
         compare('paged', report, test.compile.Paged);
         if (report.pages.length) {
           engine.wasm.set_title(...pass(test.name));
-          checkHash('svg', engine.wasm.svg(-1, true, 1));
+          checkHash('svg', engine.wasm.svg(-1, true, false, 1));
         } else if (hashes.svg[test.name]) problems.push('no document');
       }
       if (test.compile.Html) {
-        const report = await engine.run(main, date, () => json(engine.wasm.compile_html(true)));
+        const report = await internal.run(main, date, () => json(engine.wasm.compile_html(true)));
         compare('html', report, test.compile.Html);
         if (report.html !== undefined) checkHash('html', engine.wasm.output_string(...pass(report.html)));
         else if (hashes.html[test.name]) problems.push('no document');
+      }
+      if (env.pdf && test.compile.Paged) {
+        const report = await internal.runPdf(main, date, ({ json, wasm }) => json(wasm.compile()));
+        if (report.pages.length) {
+          const { errors } = test.export.pdf ?? { errors: [] };
+          const { json, pass, read, wasm } = internal.pdfEngine;
+          wasm.set_title(...pass(test.name));
+          const standards = test.pdfStandards.join(',');
+          const result = json(wasm.pdf(...pass(standards), true));
+          if (result.missing) problems.push(`PDF export needs ${result.missing}`);
+          compare('pdf', result, { errors, warnings: [] });
+          const want = hashes.pdf[test.name];
+          if (want && !result.diagnostics.length) {
+            counts.pdf++;
+            wasm.pdf_data();
+            const got = read(wasm.hash_output());
+            if (got !== want) problems.push(`pdf hash is ${got} instead of ${want}`);
+          }
+        }
       }
       typst.removeFile(test.path);
     } catch (e) {
@@ -102,8 +129,9 @@ export function parseOracle(text) {
   const tests = new Map();
   for (const line of text.trim().split('\n')) {
     const { kind, ...entry } = JSON.parse(line);
-    if (kind === 'test') tests.set(entry.name, { ...entry, compile: {} });
+    if (kind === 'test') tests.set(entry.name, { ...entry, compile: {}, export: {} });
     else if (kind === 'compile') tests.get(entry.name).compile[entry.target] = entry;
+    else if (entry.output === 'pdf') tests.get(entry.name).export.pdf = entry;
     else if (entry.output === 'html') tests.get(entry.name).compile.Html.errors.push(...entry.errors);
   }
   return [...tests.values()].sort((a, b) => (a.name < b.name ? -1 : 1));

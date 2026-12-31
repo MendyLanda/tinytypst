@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 (cd vendor/typst && git add -N . && git diff > "$root/patches/typst.patch")
-for crate in hypher hayagriva moxcms; do
+for crate in hypher hayagriva moxcms ttf-parser; do
   version=$(ls vendor/pristine | grep "^$crate-")
   # Exit code 1 means that there are differences.
   (cd vendor && diff -ruN -x Cargo.lock -x '.cargo*' -x tests -x assets -x benches -x fuzz "pristine/$version" "crates-io/$crate" || true) |

@@ -77,8 +77,9 @@ unsafe extern "C" fn set_title(ptr: *mut u8, len: usize) {
 /// Replace the output with its hash as it appears in the suite's references.
 #[unsafe(no_mangle)]
 extern "C" fn hash_output() -> usize {
-    let hash = OUTPUT.with_borrow(|out| {
-        typst::utils::hash128(std::str::from_utf8(out).unwrap())
+    let hash = OUTPUT.with_borrow(|out| match std::str::from_utf8(out) {
+        Ok(text) if !text.starts_with("%PDF") => typst::utils::hash128(text),
+        _ => typst::utils::hash128(out),
     });
     give(format!("{hash:032x}"))
 }

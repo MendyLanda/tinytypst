@@ -15,6 +15,11 @@ export interface Diagnostic {
 export interface SvgOptions {
   /** Format the output for humans. */
   pretty?: boolean;
+  /**
+   * Use a much shorter representation of text that looks the same. By default,
+   * the output is exactly that of Typst.
+   */
+  compact?: boolean;
 }
 
 export interface Page {
@@ -31,6 +36,15 @@ export interface Document {
   pages: Page[];
   /** All pages in a single SVG, separated by `gap` points. */
   svg(options?: SvgOptions & { gap?: number }): string;
+  /** Export as PDF. Loads another module when it is first used. */
+  pdf(options?: PdfOptions): Promise<Uint8Array>;
+}
+
+export interface PdfOptions {
+  /** For example `['a-2b']`, `['ua-1']` or `['1.7']`. */
+  standards?: string | string[];
+  /** Whether to include tags for accessibility. Enabled by default. */
+  tagged?: boolean;
 }
 
 export type FileData = string | Uint8Array | ArrayBuffer;
@@ -52,6 +66,11 @@ export interface LoadOptions {
   loadModule?(name: string): Awaitable<WebAssembly.Module>;
   /** Set to `false` to only load resources that are known to be needed. */
   predict?: boolean;
+  /**
+   * Rarely used code is loaded in the background after the first compilation.
+   * Set to `false` to only load it when it is needed.
+   */
+  background?: boolean;
   /** Values for `sys.inputs`. */
   inputs?: Record<string, string>;
   /** Enable Typst's experimental HTML export. */
@@ -60,6 +79,8 @@ export interface LoadOptions {
 
 export class Typst {
   static load(options?: LoadOptions): Promise<Typst>;
+  /** Wait until all code is loaded, for example before going offline. */
+  ready(): Promise<void>;
   configure(options: { inputs?: Record<string, string>; html?: boolean }): void;
   setFile(path: string, data: FileData): void;
   removeFile(path: string): void;

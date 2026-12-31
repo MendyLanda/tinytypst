@@ -22,6 +22,33 @@ pub fn get(name: &str) -> Option<&'static [u8]> {
     found
 }
 
+/// Get a resource if it is there, without requesting it.
+pub fn peek(name: &str) -> Option<&'static [u8]> {
+    PROVIDED.lock().unwrap().get(name).copied()
+}
+
+/// The name of the partial version of a font, which lacks outlines of less
+/// common glyphs.
+pub fn partial_font(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}.core.{ext}"),
+        None => format!("{name}.core"),
+    }
+}
+
+/// Called by the font parser for an outline that looks like one that was left
+/// out. If the data is from a partial font, this requests the complete one.
+#[cold]
+pub fn missing_outline(data: &[u8]) {
+    let name = PROVIDED.lock().unwrap().iter().find_map(|(name, font)| {
+        let inside = font.as_ptr_range().contains(&data.as_ptr());
+        (inside && name.contains(".core.")).then(|| name.replacen(".core.", ".", 1))
+    });
+    if let Some(name) = name {
+        miss(&name);
+    }
+}
+
 /// Record that something is needed to finish compilation.
 pub fn miss(name: &str) {
     MISSING.lock().unwrap().insert(name.into());
@@ -58,7 +85,7 @@ pub mod pdf {
     pub fn open(data: &[u8]) -> Result<i32, OpenError> {
         match unsafe { pdf_open(data.as_ptr(), data.len()) } {
             -3 => {
-                super::miss("module/pdf");
+                super::miss("module/pdfimage");
                 Err(OpenError::Invalid)
             }
             -2 => Err(OpenError::Encrypted),

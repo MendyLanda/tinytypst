@@ -1,4 +1,4 @@
-import { instantiateEngine } from './host.js';
+import { DeferredCode, instantiateEngine } from './host.js';
 
 /** Loads assets that ship with this package. Uses `fetch`, or `fs` in Node. */
 async function loadAsset(base, name) {
@@ -61,11 +61,11 @@ export function predictResources(source) {
   // With other fonts, the default ones are most likely not needed.
   const text = !/\bfont:/.test(source);
   const raw = /`|\braw\(/.test(source);
-  add(text, 'font/LibertinusSerif-Regular.otf');
-  add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.otf');
-  add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.otf');
-  add(/\$/.test(source), 'font/NewCMMath-Book.otf');
-  add(raw, 'font/DejaVuSansMono.ttf');
+  add(text, 'font/LibertinusSerif-Regular.core.otf');
+  add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.core.otf');
+  add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.core.otf');
+  add(/\$/.test(source), 'font/NewCMMath-Book.core.otf');
+  add(raw, 'font/DejaVuSansMono.core.ttf');
   add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
   const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';
   add(/\bjustify:\s*true|\bhyphenate:\s*true/.test(source) && HYPHENATED.has(lang), `hyph/${lang}`);
@@ -80,12 +80,68 @@ const HYPHENATED = new Set(
   'af be bg ca cs da de el en es et fi fr hr hu is it ka ku la lt mn nl no pl pt ru sk sl sq sr sv tk tr uk'.split(' '),
 );
 
+/** One instance of the compiler and what it takes to create it again. */
+class Host {
+  engine;
+  /** Whether all code is there. */
+  complete = true;
+  /** Resources that the current instance has. */
+  has = new Set();
+
+  constructor(shared, module, loadDeferred) {
+    Object.assign(this, { shared, module, loadDeferred });
+  }
+
+  /** Create an instance in the same state as the last one. */
+  async start() {
+    this.engine = await instantiateEngine(this.module);
+    this.complete = !this.engine.split;
+    this.has.clear();
+    const { config, fonts, files, manifest } = this.shared;
+    if (manifest) this.engine.wasm.set_fonts(...this.engine.pass(manifest));
+    if (config) this.configure(config);
+    for (const font of fonts) this.engine.wasm.add_font(...this.engine.pass(font));
+    for (const [path, [data, kind]] of files) this.setFile(path, data, kind);
+    if (this.deferred) await this.complete_(await this.deferred);
+    return this;
+  }
+
+  /** Get the module with the rest of the code. */
+  fetchDeferred() {
+    if (!this.deferred) {
+      this.deferred = this.loadDeferred();
+      this.deferred.catch(() => (this.deferred = undefined));
+    }
+    return this.deferred;
+  }
+
+  async complete_(module) {
+    if (this.complete) return;
+    await this.engine.loadDeferred(module);
+    this.complete = true;
+  }
+
+  configure({ inputs = {}, html = false }) {
+    const flat = Object.entries(inputs).flat().join('\0');
+    this.engine.wasm.configure(...this.engine.pass(flat), html);
+  }
+
+  setFile(path, data, kind) {
+    const { wasm, pass } = this.engine;
+    if (!wasm.set_file(...pass(path), ...pass(data), kind)) throw new Error(`invalid path: ${path}`);
+  }
+}
+
 export class Typst {
-  #engine;
   #options;
+  #main;
+  #pdf;
+  /** The state that all instances share. */
+  #shared = { config: undefined, fonts: [], files: new Map(), manifest: undefined };
   #loads = new Map();
   #queue = Promise.resolve();
   #sources = new Map();
+  #generation = 0;
 
   /**
    * Load the compiler.
@@ -114,25 +170,51 @@ export class Typst {
       loadModule: async (name) => compileModule(await loadAsset(base, name)),
       ...options,
     };
+    const { loadModule } = self.#options;
     let { wasm } = options;
-    if (wasm === undefined) wasm = await self.#options.loadModule('tinytypst.wasm');
+    if (wasm === undefined) wasm = await loadModule('tinytypst.wasm');
     else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(import.meta.url, wasm));
     else if (wasm instanceof Response) wasm = await compileModule(wasm);
     else if (!(wasm instanceof WebAssembly.Module)) wasm = await WebAssembly.compile(wasm);
-    self.#engine = await instantiateEngine(wasm);
-    if (options.inputs || options.html) self.configure(options);
+    const { inputs, html } = options;
+    if (inputs || html) self.#shared.config = { inputs, html };
+    self.#main = await new Host(self.#shared, wasm, () => loadModule('deferred.wasm')).start();
     return self;
   }
 
   /** For tests. Not part of the public interface. */
   get [Symbol.for('tinytypst.engine')]() {
-    return { ...this.#engine, run: (...args) => this.#exclusive(() => this.#run(...args)) };
+    const self = this;
+    return {
+      get engine() {
+        return self.#main.engine;
+      },
+      get pdfEngine() {
+        return self.#pdf.engine;
+      },
+      setFonts(manifest) {
+        self.#shared.manifest = manifest;
+        self.#main.engine.wasm.set_fonts(...self.#main.engine.pass(manifest));
+      },
+      run: (input, date, f) => self.#exclusive(() => self.#run(self.#main, input, date, f)),
+      runPdf: (input, date, f) => self.#exclusive(async () => self.#run(await self.#pdfHost(), input, date, f)),
+    };
+  }
+
+  /**
+   * Wait until all code is there. Rarely used parts are loaded after the first
+   * compilation, or when they are needed. Call this before going offline.
+   */
+  async ready() {
+    await this.#exclusive(async () => {
+      if (!this.#main.complete) await this.#main.complete_(await this.#main.fetchDeferred());
+    });
   }
 
   /** Set `sys.inputs` and enable the experimental HTML feature. */
   configure({ inputs = {}, html = false } = {}) {
-    const flat = Object.entries(inputs).flat().join('\0');
-    this.#engine.wasm.configure(...this.#engine.pass(flat), html);
+    this.#shared.config = { inputs, html };
+    for (const host of this.#hosts()) host.configure(this.#shared.config);
   }
 
   /** Add or change a file. */
@@ -148,43 +230,65 @@ export class Typst {
     this.#setFile(absolute(path), new Uint8Array(), 2);
   }
 
+  #hosts() {
+    return this.#pdf?.engine ? [this.#main, this.#pdf] : [this.#main];
+  }
+
   #setFile(path, data, kind) {
-    const { wasm, pass } = this.#engine;
-    if (!wasm.set_file(...pass(path), ...pass(data), kind)) throw new Error(`invalid path: ${path}`);
+    for (const host of this.#hosts()) host.setFile(path, data, kind);
+    if (kind === 2) this.#shared.files.delete(path);
+    else this.#shared.files.set(path, [data, kind]);
   }
 
   /** Add a font file (OTF, TTF or a collection). Returns how many fonts it has. */
   addFont(data) {
-    return this.#engine.wasm.add_font(...this.#engine.pass(toBytes(data)));
+    data = toBytes(data);
+    const counts = this.#hosts().map(({ engine }) => engine.wasm.add_font(...engine.pass(data)));
+    if (counts[0]) this.#shared.fonts.push(data);
+    return counts[0];
   }
 
   /** Load packs ahead of time, so that a document needs just one pass. */
   async preload(...names) {
-    await Promise.all(names.map((name) => this.#load(name)));
+    await Promise.all(names.map((name) => this.#load(this.#main, name)));
   }
 
   /**
    * Compile a document. Takes the source text, or `{ main: path }`.
-   * Resolves to `{ pages, diagnostics, svg() }`.
+   * Resolves to `{ ok, pages, diagnostics, svg(), pdf() }`.
    */
   compile(input, { date = new Date() } = {}) {
     return this.#exclusive(async () => {
-      const { wasm, json, read } = this.#engine;
-      const report = await this.#run(input, date, () => json(wasm.compile()));
-      let current = true;
-      this.invalidate = () => (current = false);
-      const render = (page, { pretty = false, gap = 0 } = {}) => {
-        if (!current) throw new Error('the document was replaced by a newer compilation');
+      const host = this.#main;
+      const render = ({ wasm, read }, page, { pretty = false, compact = false, gap = 0 } = {}) =>
+        read(wasm.svg(page ?? -1, pretty, compact, gap));
+      let early;
+      const report = await this.#run(host, input, date, (engine) => {
+        const report = engine.json(engine.wasm.compile());
+        // Rendering is synchronous, so if it might need code that isn't there,
+        // that has to be found out now.
+        early = host.complete || report.missing ? undefined : report.pages.map((_, i) => render(engine, i));
+        return report;
+      });
+      const generation = ++this.#generation;
+      const svg = (page, options) => {
+        if (generation !== this.#generation) throw new Error('the document was replaced by a newer compilation');
         if (!report.pages.length) throw new Error('there is no document');
         if (page >= report.pages.length) throw new RangeError(`there is no page ${page}`);
-        return read(wasm.svg(page ?? -1, pretty, gap));
+        if (early && page !== undefined && !options?.pretty && !options?.compact) return early[page];
+        return render(host.engine, page, options);
       };
+      // The document may change until the PDF is requested.
+      const files = new Map(this.#shared.files);
+      this.#loadRest();
       return {
         ok: report.pages.length > 0,
         diagnostics: report.diagnostics,
-        pages: report.pages.map(([width, height], i) => ({ width, height, svg: (o) => render(i, o) })),
+        pages: report.pages.map(([width, height], i) => ({ width, height, svg: (o) => svg(i, o) })),
         /** All pages in one SVG. */
-        svg: (options) => render(undefined, options),
+        svg: (options) => svg(undefined, options),
+        /** Export as PDF, with another module that is loaded for this. */
+        pdf: (options) => this.#exportPdf(input, date, files, options),
       };
     });
   }
@@ -192,10 +296,58 @@ export class Typst {
   /** Compile a document to HTML. Requires `html: true` when loading. */
   compileHtml(input, { date = new Date(), pretty = false } = {}) {
     return this.#exclusive(async () => {
-      const { wasm, json } = this.#engine;
-      const report = await this.#run(input, date, () => json(wasm.compile_html(pretty)));
+      const report = await this.#run(this.#main, input, date, ({ json, wasm }) => json(wasm.compile_html(pretty)));
+      this.#generation++;
+      this.#loadRest();
       return { ok: report.html !== undefined, ...report };
     });
+  }
+
+  #exportPdf(input, date, files, { standards = [], tagged = true } = {}) {
+    return this.#exclusive(async () => {
+      const host = await this.#pdfHost();
+      // Restore the files as they were when the document was compiled.
+      const { files: current } = this.#shared;
+      const differ = [...new Set([...files.keys(), ...current.keys()])].filter((p) => files.get(p)?.[0] !== current.get(p)?.[0]);
+      const apply = (map) => {
+        for (const path of differ) host.setFile(path, ...(map.get(path) ?? [new Uint8Array(), 2]));
+      };
+      apply(files);
+      try {
+        const source = typeof input === 'string' ? { main: '/main.typ' } : input;
+        let data;
+        const report = await this.#run(host, source, date, ({ wasm, pass, json, read, readBytes }) => {
+          const report = json(wasm.compile());
+          if (report.missing || !report.pages.length) return report;
+          const result = json(wasm.pdf(...pass([].concat(standards).join(',')), tagged));
+          if (!result.missing && !result.diagnostics.length) data = readBytes(wasm.pdf_data());
+          return result;
+        });
+        if (data) return data;
+        const messages = report.diagnostics.filter((d) => d.severity === 'error');
+        throw Object.assign(new Error(messages.map((d) => d.message).join('\n')), { diagnostics: messages });
+      } finally {
+        apply(this.#shared.files);
+      }
+    });
+  }
+
+  async #pdfHost() {
+    if (!this.#pdf) {
+      const host = new Host(this.#shared, await this.#options.loadModule('pdf.wasm'));
+      this.#pdf = await host.start();
+    }
+    return this.#pdf;
+  }
+
+  /** Load the rest of the code in the background. */
+  #loadRest() {
+    const host = this.#main;
+    if (host.complete || this.#options.background === false) return;
+    host.fetchDeferred().then(
+      (module) => this.#exclusive(() => host.complete_(module)).then(() => this.#loads.clear()),
+      () => {}, // It is requested again when it is needed.
+    );
   }
 
   // Calls that are made concurrently run one after another.
@@ -205,44 +357,39 @@ export class Typst {
     return result;
   }
 
-  async #run(input, date, compile) {
-    const { wasm, pass } = this.#engine;
-    this.invalidate?.();
+  async #run(host, input, date, compile) {
     let main = '/main.typ';
     if (typeof input === 'string') this.setFile(main, input);
     else main = absolute(input.main);
-    if (!wasm.set_main(...pass(main))) throw new Error(`invalid path: ${main}`);
-    if (date) wasm.set_time(Math.floor(date.getTime() / 1000), -date.getTimezoneOffset());
     if (this.#options.predict !== false) {
       for (const [path, source] of this.#sources) {
         // Ignore failures, they are reported if it is really needed.
-        await Promise.all(predictResources(source).map((name) => this.#load(name).catch(() => {})));
+        await Promise.all(predictResources(source).map((name) => this.#load(host, name).catch(() => {})));
         this.#sources.delete(path);
       }
     }
     for (;;) {
-      const report = compile();
+      const { wasm, pass } = host.engine;
+      if (!wasm.set_main(...pass(main))) throw new Error(`invalid path: ${main}`);
+      if (date) wasm.set_time(Math.floor(date.getTime() / 1000), -date.getTimezoneOffset());
+      let report;
+      try {
+        report = compile(host.engine);
+      } catch (e) {
+        // The instance is in an undefined state, so replace it.
+        if (e instanceof DeferredCode) await host.fetchDeferred();
+        await host.start();
+        if (e instanceof DeferredCode) continue;
+        throw e instanceof WebAssembly.RuntimeError ? new Error(`the compiler crashed: ${e.message}`, { cause: e }) : e;
+      }
       if (!report.missing) return report;
-      await Promise.all(report.missing.map((name) => this.#load(name)));
+      await Promise.all(report.missing.map((name) => this.#load(host, name)));
     }
   }
 
-  #load(name) {
-    if (/^(file|wasm$)/.test(name)) return this.#loadNow(name);
-    let load = this.#loads.get(name);
-    if (!load) {
-      load = this.#loadNow(name);
-      this.#loads.set(name, load);
-      load.catch(() => this.#loads.delete(name));
-    }
-    return load;
-  }
-
-  async #loadNow(name) {
-    const { provide, setModule, compilePending } = this.#engine;
+  async #load(host, name) {
     const { readFile, loadPackage, loadResource, loadModule } = this.#options;
-    if (name === 'wasm') return compilePending();
-    if (name.startsWith('module/')) return setModule(name.slice(7), await loadModule(`${name.slice(7)}.wasm`));
+    if (name === 'wasm') return host.engine.compilePending();
     if (name.startsWith('file/')) {
       const path = name.slice(4);
       const data = await readFile?.(path);
@@ -261,6 +408,19 @@ export class Typst {
       }
       return;
     }
-    provide(name, toBytes(await loadResource(name)));
+    if (host.has.has(name)) return;
+    // Keep what was loaded, in case that the instance has to be replaced.
+    let load = this.#loads.get(name);
+    if (!load) {
+      load = name.startsWith('module/') ? loadModule(`${name.slice(7)}.wasm`) : Promise.resolve(loadResource(name)).then(toBytes);
+      this.#loads.set(name, load);
+      load.catch(() => this.#loads.delete(name));
+    }
+    const { engine } = host;
+    const data = await load;
+    if (host.has.has(name) || engine !== host.engine) return;
+    host.has.add(name);
+    if (name.startsWith('module/')) await engine.setModule(name.slice(7), data);
+    else engine.provide(name, data);
   }
 }
