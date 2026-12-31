@@ -138,6 +138,8 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.zlib-rs]
 opt-level = "z"
+[profile.release.package.typst-library]
+opt-level = "z"
 [profile.release.package.typst-html]
 opt-level = "z"
 # Only for PDF export.

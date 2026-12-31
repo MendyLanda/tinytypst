@@ -64,6 +64,11 @@ export interface LoadOptions {
   loadResource?(name: string): Awaitable<FileData>;
   /** Provides the additional WebAssembly modules. */
   loadModule?(name: string): Awaitable<WebAssembly.Module>;
+  /**
+   * The source of the first document. What it most likely needs is then loaded
+   * together with the compiler, which is faster.
+   */
+  document?: string;
   /** Set to `false` to only load resources that are known to be needed. */
   predict?: boolean;
   /**

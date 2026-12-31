@@ -235,6 +235,8 @@ export class Typst {
    *   the data, `null` if there is no such file, or `{ directory: true }`.
    * - `loadPackage(spec)`: Returns the `.tar.gz` for a package.
    * - `loadResource(name)`: Overrides how packs are loaded.
+   * - `document`: The source of the first document. What it most likely needs is
+   *   then loaded together with the compiler, which is faster.
    * - `predict`: Set to `false` to only load what is known to be needed.
    * - `svg`: Default options for rendering, for example `{ compact: true }`.
    * - `inputs`, `html`: See `configure`.
@@ -255,6 +257,8 @@ export class Typst {
       ...options,
     };
     const { loadModule } = self.#options;
+    // Load what the first document needs at the same time as the compiler.
+    if (options.document) for (const name of predictResources(options.document)) self.#fetch(name).catch(() => {});
     let { wasm } = options;
     if (wasm === undefined) wasm = await loadModule('tinytypst.wasm');
     else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(import.meta.url, wasm));
@@ -494,8 +498,22 @@ export class Typst {
     }
   }
 
+  /** Get a resource or module. Keeps it, in case that the instance has to be replaced. */
+  #fetch(name) {
+    const { loadResource, loadModule } = this.#options;
+    let load = this.#loads.get(name);
+    if (!load) {
+      load = name.startsWith('module/')
+        ? loadModule(`${name.slice(7)}.wasm`)
+        : (async () => toBytes(await loadResource(name)))();
+      this.#loads.set(name, load);
+      load.catch(() => this.#loads.delete(name));
+    }
+    return load;
+  }
+
   async #load(host, name) {
-    const { readFile, loadPackage, loadResource, loadModule } = this.#options;
+    const { readFile, loadPackage } = this.#options;
     if (name === 'wasm') return host.engine.compilePending();
     if (name.startsWith('file/')) {
       const path = name.slice(4);
@@ -516,15 +534,8 @@ export class Typst {
       return;
     }
     if (host.has.has(name)) return;
-    // Keep what was loaded, in case that the instance has to be replaced.
-    let load = this.#loads.get(name);
-    if (!load) {
-      load = name.startsWith('module/') ? loadModule(`${name.slice(7)}.wasm`) : Promise.resolve(loadResource(name)).then(toBytes);
-      this.#loads.set(name, load);
-      load.catch(() => this.#loads.delete(name));
-    }
     const { engine } = host;
-    const data = await load;
+    const data = await this.#fetch(name);
     if (host.has.has(name) || engine !== host.engine) return;
     host.has.add(name);
     if (name.startsWith('module/')) await engine.setModule(name.slice(7), data);
