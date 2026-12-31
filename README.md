@@ -20,7 +20,34 @@ Serve `dist/` as it is, with compression (brotli or gzip) also for `.wasm`,
 `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
 for an editor with live preview.
 
-NUMBERS
+## Compared to typst.ts
+
+With typst.ts 0.8.0-rc4, which has the same version of Typst. Sizes are with
+brotli:
+
+| | tinytypst | typst.ts |
+| --- | --- | --- |
+| Before the first render | 1.41 MB | 7.99 MB |
+| Later, in the background | 1.32 MB | |
+| When exporting a PDF | 3.64 MB | (included) |
+| Fonts for text, headings, and math | 0.51 MB | 1.16 MB (complete files) |
+
+typst.ts also has functions for editors, which are a part of the difference.
+
+| Median of 5 runs, in ms | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Start | 20 / 70 | 76 / 232 | 25 / 62 |
+| First render, 1 page | 77 / 88 | 16 / 12 | 61 / 61 |
+| First render, 10 pages | 553 / 651 | 476 / 542 | 578 / 547 |
+| First render, 216 pages | 1850 / 2892 | 1982 / 2398 | 2002 / 2331 |
+| After an edit, 10 pages | 31 / 80 | 44 / 96 | 43 / 75 |
+| After an edit, 216 pages | 242 / 766 | 321 / 497 | 315 / 455 |
+
+Each cell is tinytypst / typst.ts, with everything already downloaded, and
+includes rendering all pages (tinytypst with `compact`). Other programs were
+running on the machine, so small differences don't mean much. To repeat this, run
+`node bench/run.js` with `BASELINE_DIR` set to a directory with typst.ts in
+`node_modules`.
 
 ## How it stays small
 
