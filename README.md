@@ -9,7 +9,7 @@ import { Typst } from 'tinytypst';
 const typst = await Typst.load();
 const doc = await typst.compile('= Hello\nThis is $x^2$.');
 document.body.innerHTML = doc.pages.map((page) => page.svg()).join('');
-const pdf = await doc.pdf(); // Loads another module when it is first used
+const pdf = await doc.pdf(); // Loads more code when it is first used
 ```
 
 SVGs are exactly those of Typst by default. With `Typst.load({ svg: { compact:
@@ -27,9 +27,9 @@ brotli:
 
 | | tinytypst | typst.ts |
 | --- | --- | --- |
-| Before the first render | 1.41 MB | 7.99 MB |
-| Later, in the background | 1.32 MB | |
-| When exporting a PDF | 3.64 MB | (included) |
+| Before the first render | 1.13 MB | 7.99 MB |
+| Later, in the background | 1.60 MB | |
+| When exporting a PDF | 0.21 MB, rarely another 0.30 MB | (included) |
 | Fonts for text, headings, and math | 0.51 MB | 1.16 MB (complete files) |
 
 typst.ts also has functions for editors, which are a part of the difference.
@@ -59,7 +59,8 @@ compiles again. Common needs are predicted from the source to avoid that.
 | What | Instead |
 | --- | --- |
 | Code that common documents don't use | `deferred.wasm`, loaded in the background after the first compilation |
-| PDF export | Separate module (`pdf.wasm`) |
+| PDF export | `pdf.wasm`, and `pdf-rare.wasm` for what few documents need, like embedded PDFs or filters in SVGs |
+| Tables of TrueType fonts that are only copied to PDFs | One file per font in `packs/` (`.hints`) |
 | Outlines of less common glyphs | Fonts have a partial version (`.core.`), the complete one is loaded if it isn't enough |
 | WebAssembly interpreter for plugins | The browser's own engine (`crates/wasmi-shim`) |
 | PDF interpreter for PDF images | Separate module (`pdfimage.wasm`) |
@@ -67,12 +68,22 @@ compiles again. Common needs are predicted from the source to avoid that.
 | Fonts, syntax grammars, hyphenation patterns, citation styles and locales, line breaking models for Thai, Lao, Khmer, and Burmese | One file each in `packs/` |
 | Documentation for IDEs | Removed |
 
-Which code is deferred is decided by a profile of the documents in
-`bench/profile`. If a call reaches code that isn't there yet, the instance is
-replaced by a new one that has it, with the same files and settings.
+The compiler and PDF export are linked as one module, which `scripts/split.js`
+takes apart. Because the linker says what refers to what, it knows which code and
+constants only PDF export needs. What is common is decided by a profile of the
+documents in `bench/profile`. The modules share memory and are always added in the
+same order: `deferred.wasm`, `pdf.wasm`, `pdf-rare.wasm`.
+
+Calling code that isn't there yet is a trap. When compiling, the instance is then
+replaced by a new one that has the code, with the same files and settings. Exporting
+starts with a copy of the memory, so that the instance can go back to that, and
+continue with the document it has. The copy temporarily takes as much memory as the
+compiler does. If a document was replaced by a newer one, exporting it compiles it
+again in another instance.
 
 In partial fonts, unused outlines are zeros and everything else is unchanged, so
-layout can't differ. They count as the same font as the complete version.
+layout can't differ. They count as the same font as the complete version, and give
+the same PDFs.
 
 ## Tests
 
@@ -84,6 +95,7 @@ references from the unmodified compiler.
 
 ```sh
 node test/node.js                # Official test suite in Node
+node test/node.js --isolated     # Starting without the code that is loaded later
 node test/browser.js             # The same in Chromium, Firefox, and WebKit
 node --test test/api.test.js     # Public interface
 node test/demo.js                # The demo in all browsers
