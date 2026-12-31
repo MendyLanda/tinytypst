@@ -49,6 +49,7 @@ if (isMainThread) {
   const hashes = Object.fromEntries(
     ['svg', 'html'].map((k) => [k, parseHashes(fs.readFileSync(path.join(typstRepo, `tests/ref/${k}/hashes.txt`), 'utf8'))]),
   );
+  Object.assign(hashes.svg, parseHashes(fs.readFileSync(path.join(root, 'test/extra/svg-hashes.txt'), 'utf8')));
   const env = {
     wasm: read(wasmDir, 'tinytypst.wasm'),
     fonts: read(wasmDir, 'fonts.bin'),

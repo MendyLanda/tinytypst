@@ -35,6 +35,7 @@ export async function runTests(tests, hashes, env, onResult = () => {}) {
       loadResource: env.loadResource,
       readFile: env.readFile,
       loadPackage: () => null,
+      predict: false, // Test that everything works without having been loaded.
     });
     engine = typst[Symbol.for('tinytypst.engine')];
     engine.wasm.set_panic_hook();

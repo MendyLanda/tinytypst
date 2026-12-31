@@ -25,6 +25,98 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# These rarely matter for performance, so make them as small as possible.
+[profile.release.package.hayagriva]
+opt-level = "z"
+[profile.release.package.citationberg]
+opt-level = "z"
+[profile.release.package.biblatex]
+opt-level = "z"
+[profile.release.package.serde]
+opt-level = "z"
+[profile.release.package.serde_core]
+opt-level = "z"
+[profile.release.package.serde_json]
+opt-level = "z"
+[profile.release.package.serde_yaml]
+opt-level = "z"
+[profile.release.package.serde_path_to_error]
+opt-level = "z"
+[profile.release.package.unsafe-libyaml]
+opt-level = "z"
+[profile.release.package.ciborium]
+opt-level = "z"
+[profile.release.package.ciborium-ll]
+opt-level = "z"
+[profile.release.package.quick-xml]
+opt-level = "z"
+[profile.release.package.plist]
+opt-level = "z"
+[profile.release.package.yaml-rust]
+opt-level = "z"
+[profile.release.package.toml]
+opt-level = "z"
+[profile.release.package.toml_edit]
+opt-level = "z"
+[profile.release.package.winnow]
+opt-level = "z"
+[profile.release.package.csv]
+opt-level = "z"
+[profile.release.package.time]
+opt-level = "z"
+[profile.release.package.image]
+opt-level = "z"
+[profile.release.package.image-webp]
+opt-level = "z"
+[profile.release.package.zune-jpeg]
+opt-level = "z"
+[profile.release.package.png]
+opt-level = "z"
+[profile.release.package.gif]
+opt-level = "z"
+[profile.release.package.usvg]
+opt-level = "z"
+[profile.release.package.svgtypes]
+opt-level = "z"
+[profile.release.package.simplecss]
+opt-level = "z"
+[profile.release.package.roxmltree]
+opt-level = "z"
+[profile.release.package.imagesize]
+opt-level = "z"
+[profile.release.package.kamadak-exif]
+opt-level = "z"
+[profile.release.package.fontdb]
+opt-level = "z"
+[profile.release.package.moxcms]
+opt-level = "z"
+[profile.release.package.pxfm]
+opt-level = "z"
+[profile.release.package.idna]
+opt-level = "z"
+[profile.release.package.url]
+opt-level = "z"
+[profile.release.package.regex-automata]
+opt-level = "z"
+[profile.release.package.regex-syntax]
+opt-level = "z"
+[profile.release.package.aho-corasick]
+opt-level = "z"
+[profile.release.package.syntect]
+opt-level = "z"
+[profile.release.package.fancy-regex]
+opt-level = "z"
+[profile.release.package.rust_decimal]
+opt-level = "z"
+[profile.release.package.unic-langid-impl]
+opt-level = "z"
+[profile.release.package.flate2]
+opt-level = "z"
+[profile.release.package.zlib-rs]
+opt-level = "z"
+[profile.release.package.typst-html]
+opt-level = "z"
+
 # For iterating: builds much faster, behaves the same.
 [profile.quick]
 inherits = "release"

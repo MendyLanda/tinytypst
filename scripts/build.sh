@@ -13,19 +13,22 @@ optimize() {
 }
 wasm=wasm32-unknown-unknown/release
 if [ "${1:-}" = --suite ]; then
-  scripts/variant.sh "$target/suite" "$level" -p tinytypst-engine --features suite
-  scripts/variant.sh "$target/pdfimage" z -p tinytypst-pdfimage
-  optimize "$target/suite/$wasm/tinytypst_engine.wasm" build/suite/tinytypst.wasm &
-  optimize "$target/pdfimage/$wasm/tinytypst_pdfimage.wasm" build/suite/pdfimage.wasm &
-  wait
-  exit
+  out=build/suite features="--features suite" name=suite
+else
+  out=dist features= name=engine
+  rm -rf dist && mkdir -p dist
 fi
-rm -rf dist && mkdir -p dist
-scripts/variant.sh "$target/engine" "$level" -p tinytypst-engine
-scripts/variant.sh "$target/pdfimage" z -p tinytypst-pdfimage
-optimize "$target/engine/$wasm/tinytypst_engine.wasm" dist/tinytypst.wasm &
-optimize "$target/pdfimage/$wasm/tinytypst_pdfimage.wasm" dist/pdfimage.wasm &
-wait
-cp js/* dist/
-cp -r build/packs dist/packs
-node scripts/size.js dist
+# The builds are independent of each other.
+scripts/variant.sh "$target/$name" "$level" -p tinytypst-engine $features &
+engine=$!
+scripts/variant.sh "$target/extra" z -p tinytypst-pdfimage -p tinytypst-collate
+optimize "$target/extra/$wasm/tinytypst_pdfimage.wasm" "$out/pdf.wasm" &
+pdf=$!
+optimize "$target/extra/$wasm/tinytypst_collate.wasm" "$out/collate.wasm"
+wait $pdf
+wait $engine
+optimize "$target/$name/$wasm/tinytypst_engine.wasm" "$out/tinytypst.wasm"
+if [ "$out" = dist ]; then
+  cp js/* dist/
+  cp -r build/packs dist/packs
+fi

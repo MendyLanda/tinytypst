@@ -88,3 +88,36 @@ pub mod pdf {
         String::from_utf8(buf).unwrap()
     }
 }
+
+/// Locale-aware comparison, which happens in a separate WebAssembly module.
+pub mod collate {
+    use std::cmp::Ordering;
+
+    #[cfg(target_arch = "wasm32")]
+    #[link(wasm_import_module = "tiny")]
+    extern "C" {
+        fn collate(ptr: *const u8, len: usize, first: usize, second: usize) -> i32;
+    }
+
+    /// Compare two strings in a locale.
+    #[cfg(target_arch = "wasm32")]
+    pub fn compare(locale: &str, a: &str, b: &str) -> Ordering {
+        if a == b {
+            return Ordering::Equal;
+        }
+        let data = [locale, a, b].concat();
+        match unsafe { collate(data.as_ptr(), data.len(), locale.len(), a.len()) } {
+            -2 => {
+                super::miss("module/collate");
+                a.cmp(b)
+            }
+            v => v.cmp(&0),
+        }
+    }
+
+    /// The tools that run natively never sort.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn compare(_: &str, _: &str, _: &str) -> Ordering {
+        unimplemented!("only available on WebAssembly")
+    }
+}

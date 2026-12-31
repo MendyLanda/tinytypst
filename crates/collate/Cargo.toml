@@ -1,0 +1,13 @@
+[package]
+name = "tinytypst-collate"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+icu_collator = "2.2.0"
+icu_locale = "2.2.0"

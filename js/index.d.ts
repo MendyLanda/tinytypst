@@ -50,6 +50,8 @@ export interface LoadOptions {
   loadResource?(name: string): Awaitable<FileData>;
   /** Provides the additional WebAssembly modules. */
   loadModule?(name: string): Awaitable<WebAssembly.Module>;
+  /** Set to `false` to only load resources that are known to be needed. */
+  predict?: boolean;
   /** Values for `sys.inputs`. */
   inputs?: Record<string, string>;
   /** Enable Typst's experimental HTML export. */

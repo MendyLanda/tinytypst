@@ -339,6 +339,22 @@ index f318e3b..1d7e4ba 100644
      });
  
      if let Some(offset) = offset
+diff --git a/crates/typst-library/src/text/font/mod.rs b/crates/typst-library/src/text/font/mod.rs
+index 8c94db5..a96e8ac 100644
+--- a/crates/typst-library/src/text/font/mod.rs
++++ b/crates/typst-library/src/text/font/mod.rs
+@@ -188,6 +188,11 @@ struct FontInstanceInner {
+ }
+ 
+ impl FontInstance {
++    /// Identifies this instance for as long as it is alive.
++    pub fn addr(&self) -> usize {
++        Arc::as_ptr(&self.0) as usize
++    }
++
+     /// The instance's underlying font.
+     pub fn font(&self) -> &Font {
+         &self.0.font
 diff --git a/crates/typst-library/src/text/raw.rs b/crates/typst-library/src/text/raw.rs
 index bc5a167..f3ff1a5 100644
 --- a/crates/typst-library/src/text/raw.rs
@@ -397,10 +413,28 @@ index bc5a167..f3ff1a5 100644
  /// The default theme used for syntax highlighting.
  pub static RAW_THEME: LazyLock<synt::Theme> = LazyLock::new(|| synt::Theme {
 diff --git a/crates/typst-library/src/visualize/color.rs b/crates/typst-library/src/visualize/color.rs
-index 09fc487..4efb80c 100644
+index 09fc487..db3cb06 100644
 --- a/crates/typst-library/src/visualize/color.rs
 +++ b/crates/typst-library/src/visualize/color.rs
-@@ -2713,15 +2713,16 @@ fn map() -> Module {
+@@ -1524,11 +1524,13 @@ impl ProcessColor {
+     /// Returns the color's RGB(A) hex representation.
+     pub fn to_hex(&self) -> EcoString {
+         let (r, g, b, a) = self.to_rgb().into_format::<u8, u8>().into_components();
+-        if a != 255 {
+-            eco_format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+-        } else {
+-            eco_format!("#{r:02x}{g:02x}{b:02x}")
++        let mut out = EcoString::from("#");
++        for byte in [r, g, b].into_iter().chain((a != 255).then_some(a)) {
++            for nibble in [byte >> 4, byte & 15] {
++                out.push(char::from_digit(nibble.into(), 16).unwrap());
++            }
+         }
++        out
+     }
+ 
+     /// Returns the constructor function for this color's space.
+@@ -2713,15 +2715,16 @@ fn map() -> Module {
  }
  
  /// Defines a gradient preset as a series of colors expressed as u32s.
@@ -693,3 +727,283 @@ index 98138aa..2aa8e64 100644
  fn pdf_to_svg(pdf: &PdfImage) -> String {
      let select_standard_font = move |font: StandardFont| -> Option<(FontData, u32)> {
          let bytes = match font {
+diff --git a/crates/typst-svg/src/lib.rs b/crates/typst-svg/src/lib.rs
+index f8adafe..9ed13a1 100644
+--- a/crates/typst-svg/src/lib.rs
++++ b/crates/typst-svg/src/lib.rs
+@@ -10,7 +10,7 @@ mod write;
+ use comemo::Tracked;
+ pub use image::{WebImage, convert_image_scaling};
+ use indexmap::IndexMap;
+-use rustc_hash::FxBuildHasher;
++use rustc_hash::{FxBuildHasher, FxHashMap};
+ use typst_library::model::{Destination, LateLinkResolver};
+ 
+ use std::hash::Hash;
+@@ -24,7 +24,7 @@ use typst_library::visualize::{Geometry, Gradient, Tiling};
+ use xmlwriter::XmlWriter;
+ 
+ use crate::paint::{GradientRef, SVGSubGradient, TilingRef};
+-use crate::text::RenderedGlyph;
++use crate::text::{PreparedGlyph, RenderedGlyph};
+ use crate::write::{SvgDisplay, SvgElem, SvgTransform, SvgUrl, SvgWrite};
+ 
+ /// Export a frame into an SVG file.
+@@ -190,6 +190,9 @@ struct SVGRenderer<'a> {
+     link_resolver: Option<Tracked<'a, LateLinkResolver<'a>>>,
+     /// Prepared glyphs.
+     glyphs: Deduplicator<Option<RenderedGlyph>>,
++    /// Everything that is the same for all uses of a glyph. The key is the font's
++    /// address, the glyph ID, and the font size.
++    prepared: FxHashMap<(usize, u16, u64), PreparedGlyph>,
+     /// Clip paths are used to clip a group. A clip path is a path that defines
+     /// the clipping region. The clip path is referenced by the `clip-path`
+     /// attribute of the group. The clip path is in the format of `M x y L x y C
+@@ -273,6 +276,7 @@ impl<'a> SVGRenderer<'a> {
+         SVGRenderer {
+             link_resolver,
+             glyphs: Deduplicator::new('g'),
++            prepared: FxHashMap::default(),
+             clip_paths: Deduplicator::new('c'),
+             gradients: Deduplicator::new('f'),
+             gradient_refs: Deduplicator::new('r'),
+diff --git a/crates/typst-svg/src/text.rs b/crates/typst-svg/src/text.rs
+index 629e438..775a4ad 100644
+--- a/crates/typst-svg/src/text.rs
++++ b/crates/typst-svg/src/text.rs
+@@ -1,14 +1,14 @@
+ use ecow::EcoString;
+ use ttf_parser::GlyphId;
+ use typst_library::layout::{Abs, Ratio, Size, Transform};
+-use typst_library::text::TextItem;
++use typst_library::text::{FontInstance, TextItem};
+ use typst_library::text::color::{
+     GlyphFrame, GlyphFrameItem, glyph_frame, should_outline,
+ };
+ use typst_library::visualize::{FillRule, Paint, RelativeTo};
+ 
+ use crate::path::SvgPathBuilder;
+-use crate::write::{SvgElem, SvgIdRef, SvgTransform};
++use crate::write::{SvgDisplay, SvgElem, SvgFormatter, SvgIdRef, SvgTransform};
+ use crate::{DedupId, SVGRenderer, State};
+ 
+ /// Represents a glyph to be rendered.
+@@ -22,6 +22,39 @@ pub enum RenderedGlyph {
+     Path(EcoString),
+ }
+ 
++/// The parts of rendering a glyph that are the same for all its uses.
++pub struct PreparedGlyph {
++    id: DedupId,
++    /// The formatted reference to the ID.
++    href: EcoString,
++    kind: PreparedKind,
++    /// Prepared glyphs are looked up by the font's address, so keep it alive.
++    _font: FontInstance,
++}
++
++enum PreparedKind {
++    Missing,
++    Image,
++    /// A path with the aspect ratio of its bounding box.
++    Path(Ratio),
++}
++
++/// Outline a glyph and determine the aspect ratio of its bounding box.
++#[comemo::memoize]
++fn outline_glyph(
++    font: FontInstance,
++    glyph_id: u16,
++    scale: Ratio,
++) -> Option<(EcoString, Ratio)> {
++    let glyph_id = GlyphId(glyph_id);
++    let mut builder = SvgPathBuilder::with_scale(scale);
++    let bbox = font.ttf().outline_glyph(glyph_id, &mut builder)?;
++    let aspect_ratio =
++        Size::new(Abs::pt(bbox.width() as f64), Abs::pt(bbox.height() as f64))
++            .aspect_ratio();
++    Some((builder.finsish(), aspect_ratio))
++}
++
+ impl SVGRenderer<'_> {
+     /// Render a text item. The text is rendered as a group of glyphs. We will
+     /// try to render the text as SVG first, then bitmap, then outline. If none
+@@ -38,6 +71,16 @@ impl SVGRenderer<'_> {
+         let state = state.pre_concat(Transform::scale(Ratio::one(), -Ratio::one()));
+         svg.attr("transform", SvgTransform(state.transform));
+ 
++        // This is the same for all glyphs in most cases.
++        let solid = match (&text.fill, &text.stroke) {
++            (Paint::Solid(color), None) => {
++                let mut out = EcoString::new();
++                color.fmt(&mut SvgFormatter::new(&mut out));
++                Some(out)
++            }
++            _ => None,
++        };
++
+         let mut x = Abs::pt(0.0);
+         let mut y = Abs::pt(0.0);
+         for glyph in &text.glyphs {
+@@ -45,36 +88,59 @@ impl SVGRenderer<'_> {
+             let x_offset = x + glyph.x_offset.at(text.size);
+             let y_offset = y + glyph.y_offset.at(text.size);
+ 
+-            self.render_glyph(svg, &state, text, id, x_offset, y_offset);
++            let key = (text.font.addr(), id.0, text.size.to_pt().to_bits());
++            if !self.prepared.contains_key(&key) {
++                let prepared = self.prepare_glyph(text, id);
++                self.prepared.insert(key, prepared);
++            }
++
++            let prepared = &self.prepared[&key];
++            match prepared.kind {
++                PreparedKind::Missing => {}
++                PreparedKind::Image => {
++                    let id = prepared.id;
++                    self.render_image_glyph(svg, x_offset, y_offset, text, id);
++                }
++                PreparedKind::Path(aspect_ratio) => {
++                    let mut use_ = svg.elem("use");
++                    use_.attr("xlink:href", &prepared.href)
++                        .attr("x", x_offset.to_pt())
++                        .attr("y", y_offset.to_pt());
++
++                    if let Some(color) = &solid {
++                        use_.attr("fill", color).attr("fill-rule", "nonzero");
++                    } else {
++                        // Apply the transform here, because the state transform
++                        // is used to draw strokes and fills with gradients and
++                        // tilings.
++                        let ts = Transform::translate(x_offset, y_offset);
++                        let state = state.pre_concat(ts);
++                        self.paint_path_glyph(&mut use_, &state, text, aspect_ratio);
++                    }
++                }
++            }
+ 
+             x += glyph.x_advance.at(text.size);
+             y += glyph.y_advance.at(text.size);
+         }
+     }
+ 
+-    fn render_glyph(
+-        &mut self,
+-        svg: &mut SvgElem,
+-        state: &State,
+-        text: &TextItem,
+-        glyph_id: GlyphId,
+-        x_offset: Abs,
+-        y_offset: Abs,
+-    ) {
+-        if should_outline(&text.font, glyph_id) {
++    /// Register a glyph and determine everything about it that doesn't depend on
++    /// where it is used.
++    fn prepare_glyph(&mut self, text: &TextItem, glyph_id: GlyphId) -> PreparedGlyph {
++        let (id, kind) = if should_outline(&text.font, glyph_id) {
+             // Pre-scale outlined glyphs, so strokes and fill patterns don't
+             // need to consider text size glyph scaling.
+             let scale = Ratio::new(text.size.to_pt() / text.font.units_per_em());
+             let key = (&text.font, glyph_id, scale);
+-            let (id, path) = self.glyphs.insert_with_val(key, || {
+-                let mut builder = SvgPathBuilder::with_scale(scale);
+-                text.font.ttf().outline_glyph(glyph_id, &mut builder)?;
+-                Some(RenderedGlyph::Path(builder.finsish()))
+-            });
+-
+-            if path.is_some() {
+-                self.render_path_glyph(svg, state, text, glyph_id, x_offset, y_offset, id)
+-            }
++            let outline = outline_glyph(text.font.clone(), glyph_id.0, scale);
++            let (path, aspect_ratio) = outline.unzip();
++            let id = self.glyphs.insert_with(key, || path.map(RenderedGlyph::Path));
++            let kind = match aspect_ratio {
++                Some(aspect_ratio) => PreparedKind::Path(aspect_ratio),
++                None => PreparedKind::Missing,
++            };
++            (id, kind)
+         } else {
+             // Image glyphs apply a `scale` at use site, since colr, svg-, and
+             // bitmap glyph images are usually quite large, and having one glyph
+@@ -84,11 +150,16 @@ impl SVGRenderer<'_> {
+                 let frame = glyph_frame(&text.font, glyph_id.0)?;
+                 Some(RenderedGlyph::Frame(frame))
+             });
++            let kind = match frame {
++                Some(_) => PreparedKind::Image,
++                None => PreparedKind::Missing,
++            };
++            (id, kind)
++        };
+ 
+-            if frame.is_some() {
+-                self.render_image_glyph(svg, x_offset, y_offset, text, id);
+-            }
+-        }
++        let mut href = EcoString::new();
++        SvgIdRef(id).fmt(&mut SvgFormatter::new(&mut href));
++        PreparedGlyph { id, href, kind, _font: text.font.clone() }
+     }
+ 
+     /// Write a reference to an image glyph that is stored in font units.
+@@ -110,52 +181,27 @@ impl SVGRenderer<'_> {
+             .attr("transform", SvgTransform(ts));
+     }
+ 
+-    /// Render a pre-scaled path glyph defined by an outline.
+-    #[allow(clippy::too_many_arguments)]
+-    fn render_path_glyph(
++    /// Write the fill and stroke of a path glyph.
++    fn paint_path_glyph(
+         &mut self,
+-        svg: &mut SvgElem,
++        use_: &mut SvgElem,
+         state: &State,
+         text: &TextItem,
+-        glyph_id: GlyphId,
+-        x_offset: Abs,
+-        y_offset: Abs,
+-        id: DedupId,
++        aspect_ratio: Ratio,
+     ) {
+-        // Apply the transform here, because the state transform is used to draw
+-        // strokes and fills with gradients and tilings.
+-        let state = state.pre_concat(Transform::translate(x_offset, y_offset));
+-
+-        let Some(glyph_size) = text.font.ttf().glyph_bounding_box(glyph_id) else {
+-            // This shouldn't happen, because the glyph has been successfully
+-            // outlined to create the path.
+-            return;
+-        };
+-
+-        let aspect_ratio = Size::new(
+-            Abs::pt(glyph_size.width() as f64),
+-            Abs::pt(glyph_size.height() as f64),
+-        )
+-        .aspect_ratio();
+-
+-        let mut use_ = svg.elem("use");
+-        use_.attr("xlink:href", SvgIdRef(id))
+-            .attr("x", x_offset.to_pt())
+-            .attr("y", y_offset.to_pt());
+-
+         self.write_fill(
+-            &mut use_,
++            use_,
+             &text.fill,
+             FillRule::default(),
+             aspect_ratio,
+-            self.text_paint_transform(&state, &text.fill),
++            self.text_paint_transform(state, &text.fill),
+         );
+         if let Some(stroke) = &text.stroke {
+             self.write_stroke(
+-                &mut use_,
++                use_,
+                 stroke,
+                 aspect_ratio,
+-                self.text_paint_transform(&state, &stroke.paint),
++                self.text_paint_transform(state, &stroke.paint),
+             );
+         }
+     }

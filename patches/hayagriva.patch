@@ -31,6 +31,19 @@
  
  [dependencies.biblatex]
  version = "0.12.0"
+@@ -84,12 +80,6 @@
+ features = ["cargo"]
+ optional = true
+ 
+-[dependencies.icu_collator]
+-version = "2.2.0"
+-
+-[dependencies.icu_locale]
+-version = "2.2.0"
+-
+ [dependencies.indexmap]
+ version = "2.0.2"
+ features = ["serde"]
 --- x/src/csl/archive.rs
 +++ x/src/csl/archive.rs
 @@ -2,8 +2,7 @@
@@ -384,3 +397,31 @@
 +    }
 +    complete.then_some(out)
  }
+--- x/src/csl/sort.rs
++++ x/src/csl/sort.rs
+@@ -5,9 +5,6 @@
+     DemoteNonDroppingParticle, InheritableNameOptions, LocaleCode, LongShortForm, Sort,
+     SortDirection, SortKey,
+ };
+-use icu_collator::Collator;
+-use icu_collator::options::CollatorOptions;
+-use icu_locale::Locale as IcuLocale;
+ 
+ use crate::csl::BufWriteFormat;
+ use crate::csl::rendering::RenderCsl;
+@@ -21,13 +18,8 @@
+ 
+ impl CollationOrd for str {
+     fn collation_cmp(&self, other: &Self, locale: LocaleCode) -> Ordering {
+-        if let Ok(locale) = locale.0.parse::<IcuLocale>() {
+-            let options = CollatorOptions::default();
+-            let collator = Collator::try_new(locale.into(), options).unwrap();
+-            collator.compare(self, other)
+-        } else {
+-            self.cmp(other)
+-        }
++        // The tables for this are large, so the host does it in another module.
++        tinyres::collate::compare(&locale.0, self, other)
+     }
+ }
+ 

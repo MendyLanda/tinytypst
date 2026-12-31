@@ -6,5 +6,7 @@ scripts/check-patches.sh
 T=${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/quick
 cargo build --profile quick --target wasm32-unknown-unknown -p tinytypst-engine --features suite 2>&1 | grep -E '^error|Finished' -A14 || true
 cargo build --profile quick --target wasm32-unknown-unknown -p tinytypst-pdfimage 2>&1 | grep -E '^error|Finished' -A14 || true
+cargo build --profile quick --target wasm32-unknown-unknown -p tinytypst-collate 2>&1 | grep -E '^error|Finished' -A14 || true
+cp "$T/tinytypst_collate.wasm" build/suite/collate.wasm
 cp "$T/tinytypst_engine.wasm" build/suite/tinytypst.wasm
-cp "$T/tinytypst_pdfimage.wasm" build/suite/pdfimage.wasm
+cp "$T/tinytypst_pdfimage.wasm" build/suite/pdf.wasm

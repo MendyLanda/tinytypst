@@ -1,4 +1,5 @@
 // node bench/run.js [--dist dir] [--runs N] [browser...]
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { serve } from '../test/browser.js';
@@ -18,6 +19,19 @@ const base = '/baseline/@myriaddreamin';
 const server = await serve({ '/baseline/': path.resolve(process.env.BASELINE_DIR, 'node_modules') });
 const origin = `http://127.0.0.1:${server.address().port}`;
 const fonts = ['LibertinusSerif-Regular.otf', 'LibertinusSerif-Bold.otf', 'LibertinusSerif-Italic.otf', 'NewCMMath-Regular.otf', 'NewCMMath-Book.otf', 'DejaVuSansMono.ttf'];
+// Resolves a bare import like a bundler would.
+const modules = path.resolve(process.env.BASELINE_DIR, 'node_modules');
+function resolve(name) {
+  const [pkg, ...rest] = name.startsWith('@') ? [name.split('/').slice(0, 2).join('/'), ...name.split('/').slice(2)] : [name];
+  const meta = JSON.parse(fs.readFileSync(path.join(modules, pkg, 'package.json')));
+  const file = `/baseline/${pkg}/`;
+  if (!rest.length) {
+    const main = meta.exports?.['.']?.import ?? meta.module ?? meta.main;
+    return file + (main.default ?? main).replace(/^\.\//, '');
+  }
+  const sub = meta.exports?.[`./${rest.join('/')}`]?.import;
+  return sub ? file + (sub.default ?? sub).replace(/^\.\//, '') : fs.existsSync(path.join(modules, name)) ? file + rest.join('/') : undefined;
+}
 const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
 
 // One at a time, since they would otherwise slow each other down.
@@ -31,9 +45,11 @@ for (const name of browsers) {
         // Workers don't support import maps, so resolve bare imports here.
         await page.context().route('**/*.{mjs,js}', async (route) => {
           const response = await route.fetch();
-          const body = (await response.text()).replace(/(from\s*|import\s*\(\s*|import\s+)(['"])@myriaddreamin\//g, `$1$2${base}/`)
-            .replace(/(typst-ts-web-compiler|typst-ts-renderer)(['"])/g, (_, name, quote) => `${name}/pkg/${name.replaceAll('-', '_')}.mjs${quote}`)
-            .replace(/(from\s*|import\s*\(\s*)(['"])idb['"]/g, '$1$2/baseline/idb/build/index.js$2');
+          // Specifiers are string literals, some of them in variables.
+          const body = (await response.text()).replace(/(['"])(@myriaddreamin\/[^'"\s]+|idb)\1/g, (all, quote, name) => {
+            const path = resolve(name);
+            return path ? quote + path + quote : all;
+          });
           await route.fulfill({ response, body });
         });
         await page.goto(`${origin}/blank`);

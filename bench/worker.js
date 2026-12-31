@@ -1,6 +1,10 @@
 // Measures one engine in a fresh worker. Both are used through their public
 // interfaces, with the same documents and the same preloaded fonts.
-const bytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const bytes = async (url) => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+};
 const now = () => performance.now();
 const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
 
@@ -22,22 +26,34 @@ const engines = {
     return { init, render };
   },
   async typstts({ dist, base, fonts }) {
-    const [{ $typst }, { loadFonts }] = await Promise.all([
-      import('@myriaddreamin/typst.ts/dist/esm/contrib/snippet.mjs'),
+    const [{ createTypstCompiler }, { createTypstRenderer }, { loadFonts }] = await Promise.all([
+      import('@myriaddreamin/typst.ts/dist/esm/compiler.mjs'),
+      import('@myriaddreamin/typst.ts/dist/esm/renderer.mjs'),
       import('@myriaddreamin/typst.ts/dist/esm/options.init.mjs'),
     ]);
-    const [compiler, renderer, ...data] = await Promise.all([
+    const [compilerWasm, rendererWasm, ...data] = await Promise.all([
       bytes(`${base}/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm`),
       bytes(`${base}/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm`),
       ...fonts.map((f) => bytes(`${dist}/packs/font/${f}`)),
     ]);
     const start = now();
-    $typst.setCompilerInitOptions({ getModule: () => compiler, beforeBuild: [loadFonts(data, { assets: false })] });
-    $typst.setRendererInitOptions({ getModule: () => renderer, beforeBuild: [] });
-    await $typst.getCompiler();
-    await $typst.getRenderer();
+    const compiler = createTypstCompiler();
+    const renderer = createTypstRenderer();
+    await compiler.init({ getModule: () => compilerWasm, beforeBuild: [loadFonts(data, { assets: false })] });
+    await renderer.init({ getModule: () => rendererWasm });
     const init = now() - start;
-    return { init, render: (mainContent) => $typst.svg({ mainContent }) };
+    const render = async (text) => {
+      // The path stays the same, so that results from the last compilation can
+      // be reused. (The library's `$typst` helper picks a new one every time.)
+      compiler.addSource('/main.typ', text);
+      const { result, diagnostics } = await compiler.compile({ mainFilePath: '/main.typ', diagnostics: 'full' });
+      if (!result) throw new Error(JSON.stringify(diagnostics));
+      return renderer.runWithSession(async (renderSession) => {
+        renderer.manipulateData({ renderSession, action: 'reset', data: result });
+        return renderer.renderSvg({ renderSession });
+      });
+    };
+    return { init, render };
   },
 };
 

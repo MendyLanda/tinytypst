@@ -44,7 +44,7 @@ export async function instantiateEngine(module) {
   const instances = slots();
   const compiled = new Map(); // Contents of plugin -> module
   const pending = []; // Modules that are too large to compile synchronously
-  let pdf; // Exports of the module for PDF images
+  const extra = {}; // Exports of the modules that are loaded on demand
   let out = new Uint8Array();
   let error = '';
   let wasm;
@@ -143,13 +143,23 @@ export async function instantiateEngine(module) {
       throw new Error(`panic: ${decoder.decode(bytes(ptr, len))}`);
     },
 
+    collate(ptr, len, first, second) {
+      const { collate } = extra;
+      if (!collate) return -2;
+      const target = collate.alloc(len);
+      new Uint8Array(collate.memory.buffer, target, len).set(bytes(ptr, len));
+      return collate.compare(target, len, first, second);
+    },
+
     pdf_open(ptr, len) {
+      const { pdf } = extra;
       if (!pdf) return -3;
       const target = pdf.alloc(len);
       new Uint8Array(pdf.memory.buffer, target, len).set(bytes(ptr, len));
       return pdf.open(target, len);
     },
     pdf_info(id, page, ptr) {
+      const { pdf } = extra;
       const count = pdf.page_count(id);
       let result;
       if (page === -1) result = [count, pdf.has_ocgs(id)];
@@ -159,6 +169,7 @@ export async function instantiateEngine(module) {
       return 0;
     },
     pdf_svg(id, page) {
+      const { pdf } = extra;
       const len = pdf.convert(id, page);
       out = new Uint8Array(pdf.memory.buffer, pdf.output(), len).slice();
       return len;
@@ -182,8 +193,8 @@ export async function instantiateEngine(module) {
     read,
     json: (len) => JSON.parse(read(len)),
     provide: (name, data) => wasm.provide(...pass(name), ...pass(data)),
-    async setPdfModule(module) {
-      pdf = (await WebAssembly.instantiate(module, {})).exports;
+    async setModule(name, module) {
+      extra[name] = (await WebAssembly.instantiate(module, {})).exports;
     },
     /** Finish compiling plugins that were too large to do it synchronously. */
     async compilePending() {

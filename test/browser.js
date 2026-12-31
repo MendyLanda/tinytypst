@@ -12,7 +12,7 @@ const playwright = require('playwright');
 const { assets } = JSON.parse(fs.readFileSync(path.join(root, 'build/suite/config.json')));
 const typstRepo = path.join(root, 'vendor/typst');
 
-const MIME = { '.js': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
+const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
 
 export function serve(extra = {}) {
   const mounts = { '/typst/': typstRepo, '/assets/': assets, ...extra, '/': root };

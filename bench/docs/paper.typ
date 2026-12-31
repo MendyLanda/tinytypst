@@ -16,7 +16,7 @@
   = Section #s
   #words(s, 120).
 
-  $ integral_0^infinity e^(-x^#s) dif x = sum_(k=0)^#s (binom(#s, k) x^k) / sqrt(1 + alpha_k) quad mat(1, 2; 3, #s) $
+  $ integral_0^infinity e^(-x^#s) dif x = sum_(k=0)^#s (binom(#[#s], k) x^k) / sqrt(1 + alpha_k) quad mat(1, 2; 3, #[#s]) $
 
   == Details
   #words(s + 3, 160). See also #ref(label("fig-" + str(s))).

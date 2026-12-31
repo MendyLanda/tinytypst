@@ -7,7 +7,7 @@
 #for c in range(1, 41) [
   = Chapter #c
   #for p in range(12) [
-    #words(c * 17 + p, 130). We know that $x_#p = (#c + sqrt(#p)) / 2$ holds.
+    #words(c * 17 + p, 130). We know that $x_#p = (#c + sqrt(#[#p])) / 2$ holds.
 
   ]
 ]

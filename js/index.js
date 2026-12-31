@@ -50,11 +50,42 @@ export function untar(data) {
   return files;
 }
 
+/**
+ * Guess which resources a document needs from its source. What is needed is
+ * determined by compiling, but then the document has to be compiled again. This
+ * avoids that for common cases. A wrong guess doesn't affect the result.
+ */
+export function predictResources(source) {
+  const names = [];
+  const add = (condition, ...list) => condition && names.push(...list);
+  // With other fonts, the default ones are most likely not needed.
+  const text = !/\bfont:/.test(source);
+  const raw = /`|\braw\(/.test(source);
+  add(text, 'font/LibertinusSerif-Regular.otf');
+  add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.otf');
+  add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.otf');
+  add(/\$/.test(source), 'font/NewCMMath-Regular.otf');
+  add(raw, 'font/DejaVuSansMono.ttf');
+  add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
+  const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';
+  add(/\bjustify:\s*true|\bhyphenate:\s*true/.test(source) && HYPHENATED.has(lang), `hyph/${lang}`);
+  if (/\bbibliography\(/.test(source)) {
+    names.push('csl-locale/en');
+    add(!/\bstyle:/.test(source), 'csl/ieee');
+  }
+  return names;
+}
+
+const HYPHENATED = new Set(
+  'af be bg ca cs da de el en es et fi fr hr hu is it ka ku la lt mn nl no pl pt ru sk sl sq sr sv tk tr uk'.split(' '),
+);
+
 export class Typst {
   #engine;
   #options;
   #loads = new Map();
   #queue = Promise.resolve();
+  #sources = new Map();
 
   /**
    * Load the compiler.
@@ -65,6 +96,7 @@ export class Typst {
    *   the data, `null` if there is no such file, or `{ directory: true }`.
    * - `loadPackage(spec)`: Returns the `.tar.gz` for a package.
    * - `loadResource(name)`: Overrides how packs are loaded.
+   * - `predict`: Set to `false` to only load what is known to be needed.
    * - `inputs`, `html`: See `configure`.
    */
   static async load(options = {}) {
@@ -105,11 +137,14 @@ export class Typst {
 
   /** Add or change a file. */
   setFile(path, data) {
-    this.#setFile(absolute(path), toBytes(data), 1);
+    path = absolute(path);
+    this.#setFile(path, toBytes(data), 1);
+    if (typeof data === 'string' && /\.typ$/.test(path)) this.#sources.set(path, data);
   }
 
   /** Forget a file. */
   removeFile(path) {
+    this.#sources.delete(absolute(path));
     this.#setFile(absolute(path), new Uint8Array(), 2);
   }
 
@@ -178,6 +213,13 @@ export class Typst {
     else main = absolute(input.main);
     if (!wasm.set_main(...pass(main))) throw new Error(`invalid path: ${main}`);
     if (date) wasm.set_time(Math.floor(date.getTime() / 1000), -date.getTimezoneOffset());
+    if (this.#options.predict !== false) {
+      for (const [path, source] of this.#sources) {
+        // Ignore failures, they are reported if it is really needed.
+        await Promise.all(predictResources(source).map((name) => this.#load(name).catch(() => {})));
+        this.#sources.delete(path);
+      }
+    }
     for (;;) {
       const report = compile();
       if (!report.missing) return report;
@@ -197,10 +239,10 @@ export class Typst {
   }
 
   async #loadNow(name) {
-    const { provide, setPdfModule, compilePending } = this.#engine;
+    const { provide, setModule, compilePending } = this.#engine;
     const { readFile, loadPackage, loadResource, loadModule } = this.#options;
     if (name === 'wasm') return compilePending();
-    if (name === 'module/pdf') return setPdfModule(await loadModule('pdfimage.wasm'));
+    if (name.startsWith('module/')) return setModule(name.slice(7), await loadModule(`${name.slice(7)}.wasm`));
     if (name.startsWith('file/')) {
       const path = name.slice(4);
       const data = await readFile?.(path);
