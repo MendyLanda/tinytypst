@@ -30,8 +30,6 @@ codegen-units = 1
 panic = "abort"
 
 # This is where most of the time is spent.
-[profile.release.package.typst-layout]
-opt-level = 3
 [profile.release.package.rustybuzz]
 opt-level = 3
 [profile.release.package.ttf-parser]

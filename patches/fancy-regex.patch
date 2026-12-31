@@ -64,6 +64,14 @@
  
  [dependencies.bit-set]
  version = "0.8"
+@@ -106,7 +82,6 @@
+     "syntax",
+     "meta",
+     "nfa",
+-    "dfa",
+     "hybrid",
+ ]
+ default-features = false
 --- x/examples/toy.rs
 +++ x/examples/toy.rs
 @@ -1,324 +0,0 @@
