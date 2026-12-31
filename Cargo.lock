@@ -1272,6 +1272,7 @@ name = "packs"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "citationberg",
  "icu_provider",
  "icu_segmenter",
  "postcard",

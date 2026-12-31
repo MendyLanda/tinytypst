@@ -1,8 +1,6 @@
-diff --git a/src/conversions/transform_lut4_to_3.rs b/src/conversions/transform_lut4_to_3.rs
-index c8f2037..3a55f33 100644
---- a/src/conversions/transform_lut4_to_3.rs
-+++ b/src/conversions/transform_lut4_to_3.rs
-@@ -321,6 +321,19 @@ impl Lut4x3Factory for DefaultLut4x3Factory {
+--- x/src/conversions/transform_lut4_to_3.rs
++++ x/src/conversions/transform_lut4_to_3.rs
+@@ -321,6 +321,19 @@
          (): LutBarycentricReduction<T, u8>,
          (): LutBarycentricReduction<T, u16>,
      {
@@ -22,7 +20,7 @@ index c8f2037..3a55f33 100644
          match options.barycentric_weight_scale {
              BarycentricWeightScale::Low => {
                  Arc::new(
-@@ -352,3 +365,78 @@ impl Lut4x3Factory for DefaultLut4x3Factory {
+@@ -352,3 +365,78 @@
          }
      }
  }

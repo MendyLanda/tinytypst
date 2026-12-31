@@ -1,8 +1,6 @@
-diff --git a/Cargo.toml b/Cargo.toml
-index a29b51f..2b07320 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -32,6 +32,9 @@ repository = "https://github.com/typst/hypher"
+--- x/Cargo.toml
++++ x/Cargo.toml
+@@ -32,6 +32,9 @@
  [profile.dev.build-override]
  opt-level = 1
  
@@ -12,11 +10,9 @@ index a29b51f..2b07320 100644
  [features]
  afrikaans = []
  albanian = []
-diff --git a/src/lang.rs b/src/lang.rs
-index 36bffaa..c707c8d 100644
---- a/src/lang.rs
-+++ b/src/lang.rs
-@@ -277,78 +277,78 @@ impl Lang {
+--- x/src/lang.rs
++++ x/src/lang.rs
+@@ -277,78 +277,78 @@
          }
      }
  
@@ -133,11 +129,9 @@ index 36bffaa..c707c8d 100644
 +        })
      }
  }
-diff --git a/src/lib.rs b/src/lib.rs
-index 932bc06..b096e80 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -115,7 +115,10 @@ pub fn hyphenate_bounded(
+--- x/src/lib.rs
++++ x/src/lib.rs
+@@ -115,7 +115,10 @@
      right_min: usize,
  ) -> Syllables<'_> {
      // Initialize the trie state for the language.

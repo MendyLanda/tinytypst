@@ -173,19 +173,21 @@ index 5e12e34..0bc1508 100644
  
      /// Retrieves a handle to the plugin's main memory.
 diff --git a/crates/typst-library/src/model/bibliography.rs b/crates/typst-library/src/model/bibliography.rs
-index f318e3b..5cf6b07 100644
+index f318e3b..1d7e4ba 100644
 --- a/crates/typst-library/src/model/bibliography.rs
 +++ b/crates/typst-library/src/model/bibliography.rs
-@@ -2,7 +2,7 @@ use std::any::TypeId;
+@@ -1,8 +1,9 @@
+ use std::any::TypeId;
++use std::collections::BTreeSet;
  use std::fmt::{self, Debug, Formatter};
  use std::num::NonZeroUsize;
  use std::path::Path;
 -use std::sync::{Arc, LazyLock};
-+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
++use std::sync::{Arc, LazyLock, Mutex};
  
  use comemo::{Track, Tracked, TrackedMut};
  use ecow::{EcoString, EcoVec, eco_format, eco_vec};
-@@ -503,7 +503,15 @@ fn format_biblatex_error(errors: Vec<BibLaTeXError>) -> LoadError {
+@@ -503,7 +504,15 @@ fn format_biblatex_error(errors: Vec<BibLaTeXError>) -> LoadError {
  
  /// A loaded CSL style.
  #[derive(Debug, Clone, PartialEq, Hash)]
@@ -202,7 +204,7 @@ index f318e3b..5cf6b07 100644
  
  impl CslStyle {
      /// Load a CSL style from a data source.
-@@ -527,16 +535,8 @@ impl CslStyle {
+@@ -527,16 +536,8 @@ impl CslStyle {
      }
  
      /// Load a built-in CSL style.
@@ -220,7 +222,7 @@ index f318e3b..5cf6b07 100644
      }
  
      /// Load a CSL style from file contents.
-@@ -545,10 +545,10 @@ impl CslStyle {
+@@ -545,10 +546,10 @@ impl CslStyle {
          let text = bytes.as_str()?;
          citationberg::IndependentStyle::from_xml(text)
              .map(|style| {
@@ -233,7 +235,7 @@ index f318e3b..5cf6b07 100644
              })
              .map_err(|err| {
                  LoadError::text(ReportTextPos::None, "failed to load CSL style", err)
-@@ -557,8 +557,37 @@ impl CslStyle {
+@@ -557,8 +558,29 @@ impl CslStyle {
  
      /// Get the underlying independent style.
      pub fn get(&self) -> &citationberg::IndependentStyle {
@@ -250,15 +252,7 @@ index f318e3b..5cf6b07 100644
 +    type Cache = FxHashMap<ArchivedStyle, &'static citationberg::IndependentStyle>;
 +    static LOADED: Mutex<Option<Cache>> = Mutex::new(None);
 +    static PLACEHOLDER: LazyLock<citationberg::IndependentStyle> =
-+        LazyLock::new(|| independent(ArchivedStyle::placeholder()));
-+
-+    fn independent(style: citationberg::Style) -> citationberg::IndependentStyle {
-+        match style {
-+            citationberg::Style::Independent(style) => style,
-+            // Ensured by `test_bibliography_load_builtin_styles`.
-+            _ => unreachable!("archive should not contain dependent styles"),
-+        }
-+    }
++        LazyLock::new(ArchivedStyle::placeholder);
 +
 +    let mut loaded = LOADED.lock().unwrap();
 +    let loaded = loaded.get_or_insert_default();
@@ -266,29 +260,59 @@ index f318e3b..5cf6b07 100644
 +        return style;
      }
 +    let Some(style) = archived.get() else { return &PLACEHOLDER };
-+    let style = Box::leak(Box::new(independent(style)));
++    let style = Box::leak(Box::new(style));
 +    loaded.insert(archived, style);
 +    style
  }
  
  /// Source for a CSL style.
-@@ -1028,8 +1057,13 @@ fn render<'a>(
+@@ -1023,13 +1045,43 @@ fn select_auto_bib(
+         .map(|(idx, _)| BibIndex(idx))
+ }
+ 
++/// Get the locales for the given languages, or none while they aren't loaded yet.
++///
++/// Apart from variants of the requested language, only English is ever used.
++fn load_locales(
++    languages: impl Iterator<Item = Lang>,
++) -> &'static [citationberg::Locale] {
++    type Cache = FxHashMap<BTreeSet<String>, &'static [citationberg::Locale]>;
++    static LOADED: Mutex<Option<Cache>> = Mutex::new(None);
++
++    let languages: BTreeSet<_> = languages
++        .chain(std::iter::once(Lang::ENGLISH))
++        .map(|lang| lang.as_str().to_string())
++        .collect();
++
++    let mut loaded = LOADED.lock().unwrap();
++    let loaded = loaded.get_or_insert_default();
++    if let Some(locales) = loaded.get(&languages) {
++        return locales;
++    }
++    let Some(locales) = hayagriva::archive::locales(&languages) else { return &[] };
++    let locales = Vec::leak(locales);
++    loaded.insert(languages, locales);
++    locales
++}
++
+ /// Renders the bibliography and citation groups with hayagriva.
+ fn render<'a>(
      bib: &PreparedBibliography<'a>,
      offsets: &mut FxHashMap<Smart<&'a str>, usize>,
  ) -> hayagriva::Rendered {
 -    static LOCALES: LazyLock<Vec<citationberg::Locale>> =
 -        LazyLock::new(hayagriva::archive::locales);
-+    static LOCALES: OnceLock<Vec<citationberg::Locale>> = OnceLock::new();
-+    let locales: &'static [citationberg::Locale] = match LOCALES.get() {
-+        Some(locales) => locales,
-+        None => hayagriva::archive::locales()
-+            .map(|locales| LOCALES.get_or_init(|| locales).as_slice())
-+            .unwrap_or_default(),
-+    };
++    let locales = load_locales(
++        bib.subgroups
++            .iter()
++            .map(|group| group.citations[0].lang)
++            .chain(std::iter::once(bib.elem.lang))
++            .map(|lang| lang.unwrap_or(Lang::ENGLISH)),
++    );
  
      let database = &bib.elem.sources.derived;
  
-@@ -1062,7 +1096,7 @@ fn render<'a>(
+@@ -1062,7 +1114,7 @@ fn render<'a>(
              items,
              group.style.get(),
              Some(locale),
@@ -297,7 +321,7 @@ index f318e3b..5cf6b07 100644
              None,
          ));
      }
-@@ -1079,7 +1113,7 @@ fn render<'a>(
+@@ -1079,7 +1131,7 @@ fn render<'a>(
                  vec![CitationItem::new(entry, None, None, true, None)],
                  bib_style.get(),
                  Some(locale.clone()),
@@ -306,7 +330,7 @@ index f318e3b..5cf6b07 100644
                  None,
              ));
          }
-@@ -1088,7 +1122,7 @@ fn render<'a>(
+@@ -1088,7 +1140,7 @@ fn render<'a>(
      let rendered = driver.finish(BibliographyRequest {
          style: bib_style.get(),
          locale: Some(locale),
@@ -372,6 +396,33 @@ index bc5a167..f3ff1a5 100644
  
  /// The default theme used for syntax highlighting.
  pub static RAW_THEME: LazyLock<synt::Theme> = LazyLock::new(|| synt::Theme {
+diff --git a/crates/typst-library/src/visualize/color.rs b/crates/typst-library/src/visualize/color.rs
+index 09fc487..4efb80c 100644
+--- a/crates/typst-library/src/visualize/color.rs
++++ b/crates/typst-library/src/visualize/color.rs
+@@ -2713,15 +2713,16 @@ fn map() -> Module {
+ }
+ 
+ /// Defines a gradient preset as a series of colors expressed as u32s.
++/// This is a separate function so that the colors are data instead of code.
++fn preset_from(colors: &[u32]) -> Array {
++    colors.iter().map(|&c| Color::from_u32(c).into_value()).collect()
++}
++
+ macro_rules! preset {
+     ($name:ident; $($colors:literal),* $(,)*) => {
+         fn $name() -> Array {
+-            Array::from(
+-                [$(Color::from_u32($colors)),*]
+-                    .into_iter()
+-                    .map(|c| c.into_value())
+-                    .collect::<EcoVec<_>>()
+-            )
++            static COLORS: &[u32] = &[$($colors),*];
++            preset_from(COLORS)
+         }
+     };
+ }
 diff --git a/crates/typst-library/src/visualize/image/mod.rs b/crates/typst-library/src/visualize/image/mod.rs
 index 6460ffe..0e63f36 100644
 --- a/crates/typst-library/src/visualize/image/mod.rs
@@ -533,6 +584,19 @@ index 0000000..ea91984
 +        self.page_index.hash(state);
 +    }
 +}
+diff --git a/crates/typst-macros/src/time.rs b/crates/typst-macros/src/time.rs
+index abd548d..ccc455f 100644
+--- a/crates/typst-macros/src/time.rs
++++ b/crates/typst-macros/src/time.rs
+@@ -36,6 +36,8 @@ fn create(meta: Meta, mut item: syn::ItemFn) -> TokenStream {
+     item.block.stmts.insert(
+         0,
+         parse_quote! {
++            // Timing can't be enabled in our WebAssembly build.
++            #[cfg(not(target_arch = "wasm32"))]
+             let __scope = ::typst_timing::TimingScope::#construct;
+         },
+     );
 diff --git a/crates/typst-macros/src/util.rs b/crates/typst-macros/src/util.rs
 index 8061537..7cbe7bb 100644
 --- a/crates/typst-macros/src/util.rs

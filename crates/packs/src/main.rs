@@ -1,9 +1,11 @@
 //! Generates the resources that can't just be copied from the crates that
 //! would normally embed them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use citationberg::{IndependentStyle, Locale, Style};
 use icu_provider::prelude::*;
 use icu_segmenter::provider::{Baked, LstmData, SegmenterLstmAutoV1};
 use typst_library::text::FontInfo;
@@ -11,6 +13,8 @@ use typst_library::text::FontInfo;
 fn main() {
     let out = std::env::args().nth(1).expect("output directory");
     let out = Path::new(&out);
+    let sources = std::env::args().nth(2).expect("directory with unmodified crates");
+    write_styles(&Path::new(&sources).join("hayagriva-0.10.1/archive"), out);
 
     // Models for line breaking.
     let models: Vec<(&str, LstmData<'static>)> = ["Burmese_", "Khmer_", "Lao_", "Thai_"]
@@ -48,6 +52,49 @@ fn main() {
         fs::write(out.join("../suite/fonts.bin"), cbor(&manifest))
             .unwrap();
     }
+}
+
+/// Convert citation styles and locales from CBOR to XML. The compiler needs to
+/// understand XML anyway, so this saves it a second set of deserialization code.
+fn write_styles(archive: &Path, out: &Path) {
+    let list = |dir: &str| {
+        let mut files: Vec<_> =
+            fs::read_dir(archive.join(dir)).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files.into_iter().map(|file| {
+            let name = file.file_stem().unwrap().to_str().unwrap().to_string();
+            (name, fs::read(file).unwrap())
+        })
+    };
+
+    fs::create_dir_all(out.join("csl")).unwrap();
+    let mut count = 0;
+    for (name, data) in list("styles") {
+        let style: Style = ciborium::from_reader(data.as_slice()).unwrap();
+        let xml = style.to_xml().unwrap();
+        let Style::Independent(style) = style else { panic!("{name} is dependent") };
+        assert!(IndependentStyle::from_xml(&xml).unwrap() == style, "{name} differs");
+        fs::write(out.join("csl").join(name), xml).unwrap();
+        count += 1;
+    }
+
+    // Locales are packaged as a style that defines all variants of a language.
+    let mut languages = BTreeMap::<String, Vec<Locale>>::new();
+    for (name, data) in list("locales") {
+        let language = name.split('-').next().unwrap().to_string();
+        let locale = ciborium::from_reader(data.as_slice()).unwrap();
+        languages.entry(language).or_default().push(locale);
+    }
+    fs::create_dir_all(out.join("csl-locale")).unwrap();
+    let placeholder = fs::read_to_string(out.join("csl/alphanumeric")).unwrap();
+    for (language, locales) in &languages {
+        let mut style = IndependentStyle::from_xml(&placeholder).unwrap();
+        style.locale = locales.clone();
+        let xml = Style::Independent(style).to_xml().unwrap();
+        assert!(&IndependentStyle::from_xml(&xml).unwrap().locale == locales, "{language} differs");
+        fs::write(out.join("csl-locale").join(language), xml).unwrap();
+    }
+    println!("verified {count} citation styles and locales for {} languages", languages.len());
 }
 
 fn cbor(manifest: &[(String, u32, FontInfo)]) -> Vec<u8> {

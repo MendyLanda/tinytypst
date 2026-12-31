@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tinytypst demo</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template: auto 1fr / 1fr 1fr; height: 100vh; }
+  header { grid-column: 1 / -1; padding: 8px 16px; border-bottom: 1px solid #8884; }
+  textarea { font: 14px/1.6 ui-monospace, monospace; padding: 16px; border: 0; border-right: 1px solid #8884; resize: none; outline: none; }
+  #pages { overflow: auto; background: #8882; padding: 16px; }
+  #pages svg { display: block; background: #fff; margin: 0 auto 16px; max-width: 100%; height: auto; }
+  pre { color: #c33; white-space: pre-wrap; margin: 0 0 16px; }
+  @media (max-width: 700px) { body { grid-template: auto 1fr 1fr / 1fr; } textarea { border-right: 0; } }
+</style>
+<header><b>tinytypst</b> <span id="status">loading…</span></header>
+<textarea id="source" spellcheck="false" aria-label="Typst source">
+#set page(width: 14cm, height: auto)
+#set par(justify: true)
+= Typst in the browser
+This runs the real compiler. Edit the text to try it.
+
+$ integral_0^infinity e^(-x^2) dif x = sqrt(pi) / 2 $
+
+```js
+const doc = await typst.compile('= Hello');
+```
+</textarea>
+<main id="pages"></main>
+<script type="module">
+  const worker = new Worker('../dist/worker.js', { type: 'module' });
+  const waiting = new Map();
+  let id = 0;
+  worker.onmessage = ({ data }) => (waiting.get(data.id)?.(data), waiting.delete(data.id));
+  const call = (message) => new Promise((resolve) => (waiting.set(++id, resolve), worker.postMessage({ id, ...message })));
+  const status = document.querySelector('#status');
+  const pages = document.querySelector('#pages');
+  const source = document.querySelector('#source');
+
+  let running = false, dirty = false;
+  async function update() {
+    if (running) return void (dirty = true);
+    running = true;
+    do {
+      dirty = false;
+      const start = performance.now();
+      const { result, error } = await call({ type: 'compile', input: source.value });
+      status.textContent = error ?? `compiled in ${(performance.now() - start).toFixed(0)} ms`;
+      if (error) continue;
+      const messages = result.diagnostics.map((d) => {
+        const pre = document.createElement('pre');
+        pre.textContent = `${d.severity}: ${d.message}${d.line ? ` (line ${d.line})` : ''}`;
+        return pre;
+      });
+      // Keep showing the last version while there are errors.
+      if (result.ok) pages.innerHTML = result.pages.map((p) => p.svg).join('');
+      else pages.querySelectorAll('pre').forEach((e) => e.remove());
+      pages.prepend(...messages);
+    } while (dirty);
+    running = false;
+  }
+  const loaded = await call({ type: 'load' });
+  if (loaded.error) status.textContent = loaded.error;
+  else (source.addEventListener('input', update), update());
+</script>

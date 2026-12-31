@@ -8,6 +8,7 @@ publish = false
 suite = ["dep:typst-dev-assets"]
 
 [dependencies]
+citationberg = "0.7.0"
 icu_provider = "2.2.0"
 icu_segmenter = { version = "2.2.0", features = ["datagen", "lstm", "compiled_data"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
