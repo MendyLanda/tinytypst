@@ -139,6 +139,37 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.typst-html]
 opt-level = "z"
+# Only for PDF export.
+[profile.release.package.typst-pdf]
+opt-level = "z"
+[profile.release.package.krilla]
+opt-level = "z"
+[profile.release.package.krilla-svg]
+opt-level = "z"
+[profile.release.package.subsetter]
+opt-level = "z"
+[profile.release.package.pdf-writer]
+opt-level = "z"
+[profile.release.package.xmp-writer]
+opt-level = "z"
+[profile.release.package.skrifa]
+opt-level = "z"
+[profile.release.package.read-fonts]
+opt-level = "z"
+[profile.release.package.write-fonts]
+opt-level = "z"
+[profile.release.package.font-types]
+opt-level = "z"
+[profile.release.package.hayro-syntax]
+opt-level = "z"
+[profile.release.package.hayro-write]
+opt-level = "z"
+[profile.release.package.resvg]
+opt-level = "z"
+[profile.release.package.tiny-skia]
+opt-level = "z"
+[profile.release.package.infer]
+opt-level = "z"
 
 # For iterating: builds much faster, behaves the same.
 [profile.quick]

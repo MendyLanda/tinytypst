@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 2e3e30d..206dcd8 100644
+index 2e3e30d..a9e6fbf 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -25,6 +25,8 @@ typst-ide = { path = "crates/typst-ide", version = "0.15.1" }
@@ -11,6 +11,15 @@ index 2e3e30d..206dcd8 100644
  typst-macros = { path = "crates/typst-macros", version = "0.15.1" }
  typst-pdf = { path = "crates/typst-pdf", version = "0.15.1" }
  typst-realize = { path = "crates/typst-realize", version = "0.15.1" }
+@@ -76,7 +78,7 @@ indexmap = { version = "2", features = ["serde", "rayon"] }
+ infer = { version = "0.19.0", default-features = false }
+ itoa = "1"
+ kamadak-exif = "0.6"
+-krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "comemo", "rayon", "pdf"] }
++krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "comemo", "pdf"] }
+ krilla-svg = "0.8.1"
+ kurbo = "0.13"
+ libfuzzer-sys = "0.4"
 diff --git a/crates/typst-layout/Cargo.toml b/crates/typst-layout/Cargo.toml
 index 079b11c..2061557 100644
 --- a/crates/typst-layout/Cargo.toml
@@ -540,10 +549,10 @@ index 13e73de..e1032ce 100644
          self.0.pdf.pages().len()
 diff --git a/crates/typst-library/src/visualize/image/pdf_host.rs b/crates/typst-library/src/visualize/image/pdf_host.rs
 new file mode 100644
-index 0000000..ea91984
+index 0000000..19979a9
 --- /dev/null
 +++ b/crates/typst-library/src/visualize/image/pdf_host.rs
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,114 @@
 +//! PDF images that are handled by the host. This has the same interface as
 +//! `pdf.rs`, except for giving access to the parsed document.
 +
@@ -588,6 +597,11 @@ index 0000000..ea91984
 +        self.0.has_ocgs
 +    }
 +
++    /// The contents of the file.
++    pub fn data(&self) -> &Bytes {
++        &self.0.data
++    }
++
 +    /// Return the number of pages in the PDF.
 +    pub fn num_pages(&self) -> usize {
 +        self.0.num_pages
@@ -624,6 +638,16 @@ index 0000000..ea91984
 +    /// Converts the page to SVG.
 +    pub fn to_svg(&self) -> String {
 +        tinyres::pdf::svg(self.0.document.0.id, self.0.page_index)
++    }
++
++    /// Returns the underlying Typst PDF document.
++    pub fn document(&self) -> &PdfDocument {
++        &self.0.document
++    }
++
++    /// Returns the page index of the image.
++    pub fn page_index(&self) -> usize {
++        self.0.page_index
 +    }
 +
 +    /// Returns the width of the image.
@@ -671,19 +695,42 @@ index 8061537..7cbe7bb 100644
  }
  
  /// Whether an attribute list has a specified attribute.
-diff --git a/crates/typst-pdf/Cargo.toml b/crates/typst-pdf/Cargo.toml
-index d6507ce..2df6c7e 100644
---- a/crates/typst-pdf/Cargo.toml
-+++ b/crates/typst-pdf/Cargo.toml
-@@ -14,7 +14,7 @@ readme = { workspace = true }
+diff --git a/crates/typst-pdf/src/image.rs b/crates/typst-pdf/src/image.rs
+index a4547d1..c6fb245 100644
+--- a/crates/typst-pdf/src/image.rs
++++ b/crates/typst-pdf/src/image.rs
+@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock};
+ use ecow::eco_format;
+ use image::{DynamicImage, EncodableLayout, GenericImageView, Rgba};
+ use krilla::image::{BitsPerComponent, CustomImage, ImageColorspace};
+-use krilla::pdf::PdfDocument;
++use krilla::pdf::{Pdf, PdfDocument};
+ use krilla::surface::Surface;
+ use krilla_svg::{SurfaceExt, SvgSettings};
+ use typst_library::diag::{At, SourceResult};
+-use typst_library::foundations::Smart;
++use typst_library::foundations::{Bytes, Smart};
+ use typst_library::layout::{Abs, Angle, Ratio, Size, Transform};
+ use typst_library::visualize::{
+     ExchangeFormat, Image, ImageKind, ImageScaling, PdfImage, RasterFormat, RasterImage,
+@@ -210,9 +210,15 @@ fn convert_raster(
+     }
+ }
  
- [dependencies]
- typst-assets = { workspace = true }
--typst-library = { workspace = true }
-+typst-library = { workspace = true, features = ["hayro"] }
- typst-macros = { workspace = true }
- typst-syntax = { workspace = true }
- typst-timing = { workspace = true }
+-#[comemo::memoize]
+ fn convert_pdf(pdf: &PdfImage) -> PdfDocument {
+-    PdfDocument::new(pdf.document().pdf().clone())
++    parse_pdf(pdf.document().data())
++}
++
++/// The host only gives access to properties of PDFs, so parse it again.
++#[comemo::memoize]
++fn parse_pdf(data: &Bytes) -> PdfDocument {
++    let pdf = Pdf::new(Arc::new(data.clone())).expect("PDF was loaded before");
++    PdfDocument::new(Arc::new(pdf))
+ }
+ 
+ fn exif_transform(image: &RasterImage, size: Size) -> (Transform, Size) {
 diff --git a/crates/typst-render/Cargo.toml b/crates/typst-render/Cargo.toml
 index 347bec0..fbd2f23 100644
 --- a/crates/typst-render/Cargo.toml

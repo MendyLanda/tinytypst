@@ -27,7 +27,6 @@ use typst_svg::SvgOptions;
 mod allocator;
 mod glyphs;
 mod math;
-#[cfg(feature = "pdf")]
 mod pdf;
 #[cfg(feature = "suite")]
 mod suite;
@@ -47,7 +46,6 @@ thread_local! {
 struct Engine {
     world: HostWorld,
     paged: Option<PagedDocument>,
-    #[cfg(feature = "pdf")]
     pdf: Vec<u8>,
 }
 
@@ -93,7 +91,6 @@ impl Engine {
         Self {
             world,
             paged: None,
-            #[cfg(feature = "pdf")]
             pdf: vec![],
         }
     }
@@ -120,9 +117,7 @@ impl HostWorld {
         let mut book = (*self.book).clone();
         for (resource, index, info, partial) in fonts {
             book.push(info);
-            // Exported PDFs should have complete fonts to make subsets from.
             let partial = partial
-                .filter(|_| !cfg!(feature = "pdf"))
                 .map(|(hi, lo)| u128::from(hi) << 64 | u128::from(lo));
             self.fonts.push(FontSlot { resource, index, partial, font: OnceLock::new() });
         }

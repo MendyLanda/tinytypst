@@ -125,6 +125,9 @@ fn add_font(out: &Path, manifest: &mut Vec<Entry>, data: &[u8], partial: bool) {
         let math = infos[0].flags.contains(typst_library::text::FontFlags::MATH);
         let name = tinyres::partial_font(&resource);
         fs::write(out.join(name), partial::partial(data, math)).unwrap();
+        if ext == "ttf" {
+            fs::write(out.join(tinyres::font_hints(&resource)), partial::hints(data)).unwrap();
+        }
         let identity = font.data().identity();
         ((identity >> 64) as u64, identity as u64)
     });

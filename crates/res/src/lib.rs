@@ -36,6 +36,18 @@ pub fn partial_font(name: &str) -> String {
     }
 }
 
+/// The name of the tables that partial TrueType fonts lack because only PDF
+/// export needs them.
+pub fn font_hints(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, _)) => format!("{stem}.hints"),
+        None => format!("{name}.hints"),
+    }
+}
+
+/// These tables, in the order in which they are stored.
+pub const HINT_TABLES: [&[u8; 4]; 3] = [b"cvt ", b"fpgm", b"prep"];
+
 /// Called by the font parser for an outline that looks like one that was left
 /// out. If the data is from a partial font, this requests the complete one.
 #[cold]
