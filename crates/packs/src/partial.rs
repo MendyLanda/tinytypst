@@ -369,6 +369,17 @@ fn math_glyphs(face: &Face, more: bool) -> BTreeSet<u16> {
             }
         }
     }
+    // `cal` and `scr` select the two styles of script letters like this.
+    if more {
+        let script = (0x1d49c..=0x1d4b5).filter_map(char::from_u32).chain("ℬℰℱℋℐℒℳℛ".chars());
+        for c in script {
+            for selector in ['\u{fe00}', '\u{fe01}'] {
+                for features in &forms {
+                    shape(face, &format!("{c}{selector}"), features, &mut out);
+                }
+            }
+        }
+    }
     // Larger variants and the parts of stretched glyphs.
     let variants = face.tables().math.unwrap().variants.unwrap();
     for glyph in out.clone() {

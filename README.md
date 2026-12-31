@@ -6,8 +6,9 @@ The [Typst](https://typst.app) compiler for browsers. It is the real compiler
 ```js
 import { Typst } from 'tinytypst';
 
-const typst = await Typst.load();
-const doc = await typst.compile('= Hello\nThis is $x^2$.');
+const source = '= Hello\nThis is $x^2$.';
+const typst = await Typst.load({ document: source });
+const doc = await typst.compile(source);
 document.body.innerHTML = doc.pages.map((page) => page.svg()).join('');
 const pdf = await doc.pdf(); // Loads more code when it is first used
 ```
@@ -27,26 +28,37 @@ brotli:
 
 | | tinytypst | typst.ts |
 | --- | --- | --- |
-| Before the first render | 1.34 MB | 7.99 MB |
-| Later, in the background | 1.40 MB | |
+| Before the first render | 1.11 MB | 7.99 MB |
+| Fonts for text, headings, and math | 0.28 MB | 1.16 MB (complete files) |
+| Later, in the background | 1.32 MB | |
 | When exporting a PDF | 0.21 MB, rarely another 0.30 MB | (included) |
-| Fonts for text, headings, and math | 0.51 MB | 1.16 MB (complete files) |
 
 typst.ts also has functions for editors, which are a part of the difference.
 
-| Median of 5 runs, in ms | Chromium | Firefox | WebKit |
-| --- | --- | --- | --- |
-| Start | 20 / 70 | 76 / 232 | 25 / 62 |
-| First render, 1 page | 77 / 88 | 16 / 12 | 61 / 61 |
-| First render, 10 pages | 553 / 651 | 476 / 542 | 578 / 547 |
-| First render, 216 pages | 1850 / 2892 | 1982 / 2398 | 2002 / 2331 |
-| After an edit, 10 pages | 31 / 80 | 44 / 96 | 43 / 75 |
-| After an edit, 216 pages | 242 / 766 | 321 / 497 | 315 / 455 |
+Seconds from opening a page until the document is there, with an empty cache, in
+Chromium with a simulated network (`bench/network.js`):
 
-Each cell is tinytypst / typst.ts, with everything already downloaded, and
-includes rendering all pages (tinytypst with `compact`). Other programs were
-running on the machine, so small differences don't mean much. To repeat this, run
-`node bench/run.js` with `BASELINE_DIR` set to a directory with typst.ts in
+| | 1 page | 10 pages with code and math |
+| --- | --- | --- |
+| Cable (50 Mbit/s) | 0.5 / 2.2 | 1.7 / 3.5 |
+| 4G (9 Mbit/s) | 1.8 / 9.3 | 3.0 / 10.6 |
+| Slow 4G (1.6 Mbit/s) | 8.3 / 49.0 | 9.6 / 50.1 |
+
+Milliseconds with everything already downloaded, median of 5 runs
+(`bench/run.js`):
+
+| | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Start | 11 / 67 | 46 / 215 | 9 / 62 |
+| First render, 1 page | 70 / 89 | 18 / 12 | 57 / 55 |
+| First render, 10 pages | 521 / 660 | 500 / 491 | 523 / 550 |
+| First render, 216 pages | 1835 / 2162 | 2199 / 2388 | 1899 / 2000 |
+| After an edit, 10 pages | 37 / 78 | 48 / 83 | 39 / 74 |
+| After an edit, 216 pages | 211 / 438 | 309 / 488 | 276 / 405 |
+
+Each cell is tinytypst / typst.ts. Both render all pages (tinytypst with
+`compact`), and typst.ts gets just the fonts that the document needs, all in
+parallel. To repeat this, set `BASELINE_DIR` to a directory with typst.ts in
 `node_modules`.
 
 ## How it stays small
