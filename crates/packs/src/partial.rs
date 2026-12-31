@@ -338,11 +338,11 @@ fn math_glyphs(face: &Face, more: bool) -> BTreeSet<u16> {
         0x2a00..=0x2a06,
         0x2a7d..=0x2a7e,
         // Bold, italic, script, and double-struck letters
-        0x1d400..=0x1d467,
+        0x1d400..=0x1d49b,
         0x1d49c..=0x1d4b5,
         0x1d538..=0x1d551,
         0x1d6a4..=0x1d6a5,
-        0x1d6e2..=0x1d71b,
+        0x1d6a8..=0x1d755,
         0x1d7ce..=0x1d7d7,
     ];
     let feature = |tag, value| Feature::new(Tag::from_bytes(tag), value, ..);

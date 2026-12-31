@@ -66,11 +66,11 @@ fn write_syntaxes(sources: &Path, out: &Path) {
         syntect::dumps::from_uncompressed_data(&fs::read(file).unwrap()).unwrap();
     let contexts = set.take_contexts();
     fs::create_dir_all(out.join("syntax")).unwrap();
-    for (i, data) in contexts.iter().enumerate() {
+    for (i, data) in &contexts {
         // The transfer is compressed, which works better with the original data.
         let mut decoded = vec![];
         flate2::read::ZlibDecoder::new(data.as_slice()).read_to_end(&mut decoded).unwrap();
-        fs::write(out.join(external_name(i)), decoded).unwrap();
+        fs::write(out.join(external_name(*i)), decoded).unwrap();
     }
     syntect::dumps::dump_to_uncompressed_file(&set, out.join("syntaxes")).unwrap();
     println!("separated {} syntaxes", contexts.len());

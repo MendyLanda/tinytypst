@@ -66,12 +66,12 @@ export function predictResources(source) {
   add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.core.otf');
   add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.core.otf');
   // Other alphabets are only in the larger partial version of the math font.
-  const alphabets = /\b(bb|bold|cal|scr|sans|mono)\(/.test(source);
-  add(/\$/.test(source), alphabets ? 'font/NewCMMath-Book.more.otf' : 'font/NewCMMath-Book.core.otf');
+  const math = /\b(frak|sans|mono)\(/.test(source) ? '' : /\b(bb|bold|cal|scr)\(/.test(source) ? '.more' : '.core';
+  add(/\$/.test(source), `font/NewCMMath-Book${math}.otf`);
   add(raw, 'font/DejaVuSansMono.core.ttf');
   const languages = new Set([...source.matchAll(/```([\w+#-]+)|\braw\([^)]*\blang:\s*"([^"]+)"/g)].map((m) => (m[1] ?? m[2]).toLowerCase()));
   for (const name of ['typ', 'typc', 'typm']) languages.delete(name); // These are built in.
-  add(languages.size, 'syntaxes');
+  add(raw, 'syntaxes'); // Also for plain text
   for (const [names, syntaxes] of Object.entries(LANGUAGES)) {
     add(names.split(' ').some((name) => languages.has(name)), ...syntaxes.split(' ').map((n) => `syntax/${n}`));
   }
@@ -495,7 +495,9 @@ export class Typst {
         // The instance is in an undefined state, so replace it.
         const deferred = host.engine.isDeferred(e, needed);
         if (deferred) await host.parts.fetch(host.engine.parts);
+        const had = [...host.has];
         await host.start();
+        await Promise.all(had.map((name) => this.#load(host, name)));
         if (deferred) continue;
         throw crash(e);
       }

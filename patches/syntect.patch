@@ -108,7 +108,7 @@
              .ok_or(ParsingError::MissingContext(*context_id))
      }
  
-@@ -459,12 +464,57 @@
+@@ -459,12 +464,72 @@
      }
  
      fn lazy_contexts(&self) -> &LazyContexts {
@@ -125,6 +125,7 @@
 +                    };
 +                    crate::dumps::from_uncompressed_data(data).unwrap()
 +                }
++                [PLAIN, ref data @ ..] => crate::dumps::from_uncompressed_data(data).unwrap(),
 +                _ => LazyContexts::deserialize(&self.serialized_lazy_contexts[..]),
 +            };
 +            self.lazy_contexts.get_or_init(|| contexts)
@@ -136,21 +137,35 @@
 +/// with this.
 +const EXTERNAL: u8 = 0xff;
 +
++/// Marks contexts that aren't compressed.
++const PLAIN: u8 = 0xfe;
++
 +/// The name of the resource with the contexts of a syntax.
 +pub fn external_name(index: usize) -> String {
 +    format!("syntax/{index}")
 +}
 +
 +impl SyntaxSet {
-+    /// Take the contexts out of the set and return them, compressed.
-+    pub fn take_contexts(&mut self) -> Vec<Vec<u8>> {
++    /// Take the contexts out of the set and return them, compressed, with their
++    /// index. Very small ones stay because they aren't worth a request.
++    pub fn take_contexts(&mut self) -> Vec<(usize, Vec<u8>)> {
 +        let mut out = vec![];
 +        for (index, syntax) in self.syntaxes.iter_mut().enumerate() {
-+            let [low, high] = (index as u16).to_le_bytes();
-+            let marker = vec![EXTERNAL, low, high];
 +            // These are only for defining other syntaxes.
 +            syntax.variables.clear();
-+            out.push(std::mem::replace(&mut syntax.serialized_lazy_contexts, marker));
++            if syntax.serialized_lazy_contexts.len() < 300 {
++                let mut plain = vec![PLAIN];
++                std::io::Read::read_to_end(
++                    &mut flate2::read::ZlibDecoder::new(&syntax.serialized_lazy_contexts[..]),
++                    &mut plain,
++                )
++                .unwrap();
++                syntax.serialized_lazy_contexts = plain;
++                continue;
++            }
++            let [low, high] = (index as u16).to_le_bytes();
++            let marker = vec![EXTERNAL, low, high];
++            out.push((index, std::mem::replace(&mut syntax.serialized_lazy_contexts, marker)));
 +        }
 +        out
      }
