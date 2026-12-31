@@ -96,7 +96,7 @@ const open = async (engine, doc, network) => {
   await session.send('Network.enable');
   if (network) await session.send('Network.emulateNetworkConditions', { offline: false, latency: network[1], downloadThroughput: network[0], uploadThroughput: network[0] / 4 });
   transferred = 0;
-  await page.goto(`${origin}/page/${engine}/${doc}`);
+  await page.goto(`${origin}/page/${engine}/${doc}`, { waitUntil: 'commit' });
   while (!failed && !(await page.evaluate(() => window.done))) await page.waitForTimeout(20);
   if (failed) throw failed;
   const result = [await page.evaluate(() => window.done), transferred];

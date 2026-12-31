@@ -60,6 +60,7 @@ compiles again. Common needs are predicted from the source to avoid that.
 | --- | --- |
 | Code that common documents don't use | `deferred.wasm`, loaded in the background after the first compilation |
 | PDF export | `pdf.wasm`, and `pdf-rare.wasm` for what few documents need, like embedded PDFs or filters in SVGs |
+| The text for `#lorem` | `packs/lorem` |
 | Parts of fonts that only PDF export needs | One file per font in `packs/` (`.export`) |
 | Outlines of less common glyphs | Fonts have a partial version (`.core.`), the complete one is loaded if it isn't enough |
 | WebAssembly interpreter for plugins | The browser's own engine (`crates/wasmi-shim`) |

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 mod partial;
@@ -10,12 +11,14 @@ mod partial;
 use citationberg::{IndependentStyle, Locale, Style};
 use icu_provider::prelude::*;
 use icu_segmenter::provider::{Baked, LstmData, SegmenterLstmAutoV1};
+use syntect::parsing::{SyntaxSet, external_name};
 use typst_library::text::FontInfo;
 
 fn main() {
     let out = std::env::args().nth(1).expect("output directory");
     let out = Path::new(&out);
     let sources = std::env::args().nth(2).expect("directory with unmodified crates");
+    write_syntaxes(Path::new(&sources), out);
     write_styles(&Path::new(&sources).join("hayagriva-0.10.1/archive"), out);
 
     // Models for line breaking.
@@ -54,6 +57,23 @@ fn main() {
         fs::write(out.join("../suite/fonts.bin"), cbor(&manifest))
             .unwrap();
     }
+}
+
+/// Separate the syntaxes for highlighting, so that only the used ones are loaded.
+fn write_syntaxes(sources: &Path, out: &Path) {
+    let file = sources.join("two-face-0.4.3/generated/syntaxes-fancy-no-newlines.bin");
+    let mut set: SyntaxSet =
+        syntect::dumps::from_uncompressed_data(&fs::read(file).unwrap()).unwrap();
+    let contexts = set.take_contexts();
+    fs::create_dir_all(out.join("syntax")).unwrap();
+    for (i, data) in contexts.iter().enumerate() {
+        // The transfer is compressed, which works better with the original data.
+        let mut decoded = vec![];
+        flate2::read::ZlibDecoder::new(data.as_slice()).read_to_end(&mut decoded).unwrap();
+        fs::write(out.join(external_name(i)), decoded).unwrap();
+    }
+    syntect::dumps::dump_to_uncompressed_file(&set, out.join("syntaxes")).unwrap();
+    println!("separated {} syntaxes", contexts.len());
 }
 
 /// Convert citation styles and locales from CBOR to XML. The compiler needs to

@@ -20,6 +20,7 @@ hypher = { path = "vendor/crates-io/hypher" }
 hayagriva = { path = "vendor/crates-io/hayagriva" }
 moxcms = { path = "vendor/crates-io/moxcms" }
 regex-syntax = { path = "vendor/crates-io/regex-syntax" }
+syntect = { path = "vendor/crates-io/syntect" }
 ttf-parser = { path = "vendor/crates-io/ttf-parser" }
 wasmi = { path = "crates/wasmi-shim" }
 

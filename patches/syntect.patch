@@ -1,0 +1,170 @@
+--- x/Cargo.toml
++++ x/Cargo.toml
+@@ -47,6 +47,9 @@
+ [package.metadata.docs.rs]
+ features = ["metadata"]
+ 
++[dependencies.tinyres]
++path = "../../../crates/res"
++
+ [features]
+ default = ["default-onig"]
+ default-fancy = [
+@@ -112,65 +115,19 @@
+ path = "src/lib.rs"
+ bench = false
+ 
+-[[example]]
+-name = "gendata"
+-path = "examples/gendata.rs"
+-
+-[[example]]
+-name = "latex-demo"
+-path = "examples/latex-demo.rs"
+-
+-[[example]]
+-name = "parsyncat"
+-path = "examples/parsyncat.rs"
+-
+-[[example]]
+-name = "syncat"
+-path = "examples/syncat.rs"
+-
+-[[example]]
+-name = "synhtml"
+-path = "examples/synhtml.rs"
+-
+-[[example]]
+-name = "synhtml-css-classes"
+-path = "examples/synhtml-css-classes.rs"
+-
+-[[example]]
+-name = "synstats"
+-path = "examples/synstats.rs"
+-
+-[[example]]
+-name = "syntest"
+-path = "examples/syntest.rs"
+-
+-[[test]]
+-name = "error_handling"
+-path = "tests/error_handling.rs"
+-
+-[[test]]
+-name = "public_api"
+-path = "tests/public_api.rs"
+-
+-[[bench]]
+-name = "highlighting"
+-path = "benches/highlighting.rs"
+-harness = false
+-
+-[[bench]]
+-name = "load_and_highlight"
+-path = "benches/load_and_highlight.rs"
+-harness = false
+-
+-[[bench]]
+-name = "loading"
+-path = "benches/loading.rs"
+-harness = false
+-
+-[[bench]]
+-name = "parsing"
+-path = "benches/parsing.rs"
+-harness = false
++
++
++
++
++
++
++
++
++
++
++
++
++
+ 
+ [dependencies.bincode]
+ version = "1.0"
+--- x/src/parsing/syntax_set.rs
++++ x/src/parsing/syntax_set.rs
+@@ -388,9 +388,14 @@
+             .syntaxes
+             .get(context_id.syntax_index)
+             .ok_or(ParsingError::MissingContext(*context_id))?;
+-        syntax
+-            .contexts()
++        let contexts = syntax.contexts();
++        contexts
+             .get(context_id.context_index)
++            // Other contexts aren't there yet either.
++            .or_else(|| match syntax.lazy_contexts.get() {
++                Some(_) => None,
++                None => contexts.first(),
++            })
+             .ok_or(ParsingError::MissingContext(*context_id))
+     }
+ 
+@@ -459,12 +464,57 @@
+     }
+ 
+     fn lazy_contexts(&self) -> &LazyContexts {
+-        self.lazy_contexts
+-            .get_or_init(|| LazyContexts::deserialize(&self.serialized_lazy_contexts[..]))
++        self.lazy_contexts.get().unwrap_or_else(|| {
++            let contexts = match self.serialized_lazy_contexts[..] {
++                [EXTERNAL, low, high] => {
++                    let index = usize::from(u16::from_le_bytes([low, high]));
++                    let Some(data) = tinyres::get(&external_name(index)) else {
++                        // The caller highlights again once it is there, so don't
++                        // keep this.
++                        return Box::leak(Box::new(LazyContexts::placeholder(index)));
++                    };
++                    crate::dumps::from_uncompressed_data(data).unwrap()
++                }
++                _ => LazyContexts::deserialize(&self.serialized_lazy_contexts[..]),
++            };
++            self.lazy_contexts.get_or_init(|| contexts)
++        })
++    }
++}
++
++/// Marks contexts that are provided by the host. Compressed data never starts
++/// with this.
++const EXTERNAL: u8 = 0xff;
++
++/// The name of the resource with the contexts of a syntax.
++pub fn external_name(index: usize) -> String {
++    format!("syntax/{index}")
++}
++
++impl SyntaxSet {
++    /// Take the contexts out of the set and return them, compressed.
++    pub fn take_contexts(&mut self) -> Vec<Vec<u8>> {
++        let mut out = vec![];
++        for (index, syntax) in self.syntaxes.iter_mut().enumerate() {
++            let [low, high] = (index as u16).to_le_bytes();
++            let marker = vec![EXTERNAL, low, high];
++            // These are only for defining other syntaxes.
++            syntax.variables.clear();
++            out.push(std::mem::replace(&mut syntax.serialized_lazy_contexts, marker));
++        }
++        out
+     }
+ }
+ 
+ impl LazyContexts {
++    fn placeholder(syntax_index: usize) -> Self {
++        let id = ContextId { syntax_index, context_index: 0 };
++        LazyContexts {
++            context_ids: ["__start", "__main", "main"].map(|name| (name.into(), id)).into(),
++            contexts: vec![Context::new(false)],
++        }
++    }
++
+     fn deserialize(data: &[u8]) -> LazyContexts {
+         crate::dumps::from_reader(data).expect("data is not corrupt or out of sync with the code")
+     }

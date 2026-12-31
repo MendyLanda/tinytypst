@@ -80,3 +80,11 @@ Gradient with several words
   c: "#include <a.h>\nint main() { return 0x1F; }", json: "{\"a\": [1, null]}",
   tex: "\\frac{a}{b} % c", unknownlang: "just text",
 ) { raw(code, lang: lang, block: true) }
+
+--- extra-raw-all-languages paged ---
+#set page(width: 300pt)
+#set text(size: 5pt)
+#let code = "// comment # comment -- comment\nfunction f(x) { return \"a\\n\" + 0x1F * x; }\n<div class='a'><style>a { color: red; }</style><script>let y = `${1}`;</script></div>\n@foo def g(a: int = 1): # c\n  if a > 1.5 then print('b') end\nSELECT * FROM t WHERE id = 1; $var = array(1); key: [1, true]\n<?php echo $x; ?> {{ value }} \\begin{a} [section] a = \"b\"\n```js\nconst z = 1;\n```\n"
+#for lang in ("asm", "bash", "bat", "bib", "c", "c++", "clj", "cmake", "cpp", "cs", "css", "csv", "dart", "diff", "dockerfile", "elixir", "elm", "erl", "fish", "go", "graphql", "groovy", "h", "haskell", "html", "ini", "java", "javascript", "json", "jsx", "julia", "kotlin", "latex", "less", "lisp", "lua", "makefile", "markdown", "matlab", "nginx", "nim", "nix", "ocaml", "pascal", "perl", "php", "powershell", "proto", "py", "r", "ruby", "rust", "scala", "scss", "sh", "sql", "svelte", "swift", "tcl", "toml", "ts", "tsx", "typescript", "v", "vim", "vue", "xml", "yaml", "zig") {
+  raw(code, lang: lang, block: true)
+}

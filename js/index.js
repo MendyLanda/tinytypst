@@ -1,4 +1,5 @@
 import { instantiateEngine } from './host.js';
+import { LANGUAGES } from './languages.js';
 
 /** Loads assets that ship with this package. Uses `fetch`, or `fs` in Node. */
 async function loadAsset(base, name) {
@@ -68,7 +69,12 @@ export function predictResources(source) {
   const alphabets = /\b(bb|bold|cal|scr|sans|mono)\(/.test(source);
   add(/\$/.test(source), alphabets ? 'font/NewCMMath-Book.more.otf' : 'font/NewCMMath-Book.core.otf');
   add(raw, 'font/DejaVuSansMono.core.ttf');
-  add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
+  const languages = new Set([...source.matchAll(/```([\w+#-]+)|\braw\([^)]*\blang:\s*"([^"]+)"/g)].map((m) => (m[1] ?? m[2]).toLowerCase()));
+  for (const name of ['typ', 'typc', 'typm']) languages.delete(name); // These are built in.
+  add(languages.size, 'syntaxes');
+  for (const [names, syntaxes] of Object.entries(LANGUAGES)) {
+    add(names.split(' ').some((name) => languages.has(name)), ...syntaxes.split(' ').map((n) => `syntax/${n}`));
+  }
   add(/\blorem\(/.test(source), 'lorem');
   const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';
   add(/\bjustify:\s*true|\bhyphenate:\s*true/.test(source) && HYPHENATED.has(lang), `hyph/${lang}`);
