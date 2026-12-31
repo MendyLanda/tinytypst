@@ -1,6 +1,5 @@
 //! PDF export.
 
-use ttf_parser::{RawFace, Tag};
 use typst::diag::{At, SourceDiagnostic, SourceResult};
 use typst::foundations::{Datetime, Smart};
 use typst::syntax::Span;
@@ -15,7 +14,7 @@ unsafe extern "C" fn pdf(ptr: *mut u8, len: usize, tagged: bool) -> usize {
     let standards = unsafe { take_string(ptr, len) };
     ENGINE.with_borrow_mut(|engine| {
         let Some(doc) = &engine.paged else { return give("") };
-        add_hints(&engine.world);
+        complete_fonts(&engine.world);
         if let Some(len) = report_missing() {
             return len;
         }
@@ -36,30 +35,27 @@ extern "C" fn pdf_data() -> usize {
     ENGINE.with_borrow_mut(|engine| give(std::mem::take(&mut engine.pdf)))
 }
 
-/// Partial TrueType fonts don't have the tables for hinting because nothing else
-/// needs them, but they are copied to PDFs. Add them to all fonts in use.
-fn add_hints(world: &HostWorld) {
+/// Partial fonts don't have some data that only PDF export needs. Add it to all
+/// fonts in use.
+fn complete_fonts(world: &HostWorld) {
     for slot in &world.fonts {
         let Some(font) = slot.font.get() else { continue };
-        let Ok(raw) = RawFace::parse(font.data(), slot.index) else { continue };
-        if slot.partial.is_none()
-            || tinyres::peek(&slot.resource).is_some()
-            || raw.table(Tag::from_bytes(b"glyf")).is_none()
-        {
+        if slot.partial.is_none() || tinyres::peek(&slot.resource).is_some() {
             continue;
         }
-        let Some(mut hints) = tinyres::get(&tinyres::font_hints(&slot.resource)) else {
-            continue;
-        };
-        for tag in tinyres::HINT_TABLES {
-            let Some(table) = raw.table(Tag::from_bytes(tag)) else { continue };
-            let Some((data, rest)) = hints.split_at_checked(table.len()) else { break };
-            // SAFETY: Provided resources are never freed. Nothing reads these
-            // tables before they are copied into a PDF, and there is only one
-            // thread, so no one can observe the change. Doing this in place is
-            // necessary because the document has references to this font.
-            unsafe { table.as_ptr().cast_mut().copy_from(data.as_ptr(), data.len()) };
-            hints = rest;
+        let mut rest = tinyres::get(&tinyres::font_export(&slot.resource)).unwrap_or(&[]);
+        while let Some((head, tail)) = rest.split_first_chunk::<8>() {
+            let number = |i: usize| {
+                u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as usize
+            };
+            let (data, tail) = tail.split_at(number(4));
+            let target = &font.data()[number(0)..][..data.len()];
+            // SAFETY: Provided resources are never freed. Nothing reads this part
+            // of the font before it is exported, and there is only one thread, so
+            // no one can observe the change. Doing this in place is necessary
+            // because the document has references to this font.
+            unsafe { target.as_ptr().cast_mut().copy_from(data.as_ptr(), data.len()) };
+            rest = tail;
         }
     }
 }

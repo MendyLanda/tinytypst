@@ -214,8 +214,12 @@ impl World for HostWorld {
             (Some(data), _) => Bytes::new(data),
             (None, None) => Bytes::new(tinyres::get(&slot.resource)?),
             (None, Some(identity)) => {
-                let name = tinyres::partial_font(&slot.resource);
-                Bytes::with_identity(tinyres::get(&name)?, identity)
+                // Use the largest version that is there, or request the smallest.
+                let mut names = tinyres::partial_fonts(&slot.resource).rev();
+                let data = names.find_map(|name| tinyres::peek(&name)).or_else(|| {
+                    tinyres::get(&tinyres::partial_fonts(&slot.resource).next()?)
+                })?;
+                Bytes::with_identity(data, identity)
             }
         };
         let font = Font::new(data, slot.index)?;
@@ -297,9 +301,10 @@ extern "C" fn output() -> *const u8 {
 unsafe extern "C" fn provide(name: *mut u8, name_len: usize, data: *mut u8, len: usize) {
     let (name, data) = unsafe { (take_string(name, name_len), take_bytes(data, len)) };
     if name.starts_with("font/") {
-        // Replace the partial version of the font.
+        // Replace a smaller version of the font.
+        let complete = tinyres::complete_font(&name);
         ENGINE.with_borrow_mut(|engine| {
-            for slot in engine.world.fonts.iter_mut().filter(|s| s.resource == name) {
+            for slot in engine.world.fonts.iter_mut().filter(|s| s.resource == complete) {
                 slot.font = OnceLock::new();
             }
         });

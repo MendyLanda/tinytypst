@@ -303,7 +303,7 @@ test('exporting common documents only loads the common part of PDF export', asyn
     const before = names.length;
     const pdf = await doc.pdf();
     assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm'], file);
-    assert.deepEqual(names.slice(before).filter((name) => !name.endsWith('.hints')), [], file);
+    assert.deepEqual(names.slice(before).filter((name) => !name.endsWith('.export')), [], file);
     assert.match(Buffer.from(pdf).toString('latin1'), /%%EOF\s*$/);
   }
 });
@@ -314,14 +314,14 @@ test('partial fonts give the same PDFs as complete ones', async () => {
 #image(bytes("<svg xmlns='http://www.w3.org/2000/svg' width='90' height='20'><text y='15' font-family='DejaVu Sans Mono'>SVG</text></svg>"), format: "svg")`;
   const partial = await recorded();
   const first = await (await partial.typst.compile(source, { date })).pdf();
-  assert.ok(partial.names.some((name) => name.endsWith('.hints')));
+  assert.ok(partial.names.some((name) => name.endsWith('.export')));
   assert.deepEqual(partial.names.filter((name) => /\.(otf|ttf)$/.test(name) && !name.includes('.core.')), []);
   const complete = await recorded({ predict: false });
   await complete.typst.ready();
-  const fonts = fs.readdirSync(path.resolve(import.meta.dirname, '../dist/packs/font')).filter((f) => !/\.core\.|\.hints$/.test(f));
+  const fonts = fs.readdirSync(path.resolve(import.meta.dirname, '../dist/packs/font')).filter((f) => !/\.core\.|\.export$/.test(f));
   await complete.typst.preload(...fonts.map((f) => `font/${f}`));
   same(first, await (await complete.typst.compile(source, { date })).pdf());
-  assert.deepEqual(complete.names.filter((name) => /\.core\.|\.hints$/.test(name)), []);
+  assert.deepEqual(complete.names.filter((name) => /\.core\.|\.export$/.test(name)), []);
 });
 
 test('recovers when exporting needs the rare part, and the document stays', async () => {

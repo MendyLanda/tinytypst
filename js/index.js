@@ -64,7 +64,9 @@ export function predictResources(source) {
   add(text, 'font/LibertinusSerif-Regular.core.otf');
   add(text && /^\s*=+ |\*\S|\bstrong\b|"bold"/m.test(source), 'font/LibertinusSerif-Bold.core.otf');
   add(text && /(^|[\s([])_[^\s_]|\bemph\b|"italic"/m.test(source), 'font/LibertinusSerif-Italic.core.otf');
-  add(/\$/.test(source), 'font/NewCMMath-Book.core.otf');
+  // Other alphabets are only in the larger partial version of the math font.
+  const alphabets = /\b(bb|bold|cal|scr|sans|mono)\(/.test(source);
+  add(/\$/.test(source), alphabets ? 'font/NewCMMath-Book.more.otf' : 'font/NewCMMath-Book.core.otf');
   add(raw, 'font/DejaVuSansMono.core.ttf');
   add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
   const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';

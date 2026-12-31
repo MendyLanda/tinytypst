@@ -4,14 +4,18 @@
 //! differ, and the compiler can tell when it needs an outline that isn't there.
 //! The zeros disappear with compression.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::atomic::Ordering;
 
 use rustybuzz::{Face, Feature, Script, UnicodeBuffer};
 use ttf_parser::{GlyphId, Tag};
 
-pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
+/// Also returns the parts that were left out, but aren't outlines.
+pub fn partial(data: &[u8], math: bool, more: bool) -> (Vec<u8>, Vec<Range<usize>>) {
+    let mut other = vec![];
     let face = Face::from_slice(data, 0).unwrap();
-    let keep = if math { math_glyphs(&face) } else { text_glyphs(&face) };
+    let mut keep = if math { math_glyphs(&face, more) } else { text_glyphs(&face) };
     let mut out = data.to_vec();
     let raw = ttf_parser::RawFace::parse(data, 0).unwrap();
     let offset = |tag| {
@@ -19,12 +23,52 @@ pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
         Some((table.as_ptr() as usize - data.as_ptr() as usize, table))
     };
     if let Some((start, table)) = offset(b"CFF ") {
-        for (glyph, range) in char_strings(table).into_iter().enumerate() {
-            // Zero isn't a valid operator, so it marks a missing outline.
-            if !keep.contains(&(glyph as u16)) {
-                assert_ne!(table[range.start], 0);
-                out[start..][range].fill(0);
+        let cff = Cff::parse(table);
+        let out = &mut out;
+        cff.char_strings.leave_out(&mut out[start..], |i| !keep.contains(&(i as u16)));
+
+        // Leave out all subroutines and add back those that turn out to be used.
+        let subroutines = [&cff.global, &cff.local];
+        let mut used = [BTreeSet::new(), BTreeSet::new()];
+        loop {
+            let mut test = out.clone();
+            for (index, used) in subroutines.iter().zip(&used) {
+                for (_, range) in index.ranges.iter().enumerate().filter(|(i, _)| !used.contains(i)) {
+                    test[start..][range.clone()].fill(0);
+                }
             }
+            let face = Face::from_slice(&test, 0).unwrap();
+            let base = test.as_ptr() as usize + start;
+            let mut complete = true;
+            for &glyph in &keep {
+                tinyres::LAST_MISSING.store(0, Ordering::Relaxed);
+                outline(&face, GlyphId(glyph));
+                let missing = tinyres::LAST_MISSING.load(Ordering::Relaxed);
+                if missing != 0 {
+                    let found = subroutines.iter().zip(&mut used).any(|(index, used)| {
+                        let at = index.ranges.iter().position(|r| base + r.start == missing && !r.is_empty());
+                        at.inspect(|&i| _ = used.insert(i)).is_some()
+                    });
+                    assert!(found, "an outline is missing");
+                    complete = false;
+                }
+            }
+            if complete {
+                break;
+            }
+        }
+        for (index, used) in subroutines.iter().zip(&used) {
+            index.leave_out(&mut out[start..], |i| !used.contains(&i));
+        }
+        // Nothing uses the names of glyphs.
+        out[start..][cff.names.clone()].fill(0);
+        other.push(start + cff.names.start..start + cff.names.end);
+        // The charset only matters for outlines that refer to others by name.
+        // None of those that are kept do, which is verified below.
+        if let Some(at) = cff.charset.filter(|&at| table[at] == 0) {
+            let len = 2 * (cff.char_strings.ranges.len() - 1);
+            out[start..][at + 1..][..len].fill(0);
+            other.push(start + at + 1..start + at + 1 + len);
         }
     } else {
         let (start, table) = offset(b"glyf").unwrap();
@@ -35,7 +79,6 @@ pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
         )
         .unwrap();
         // Components of glyphs that are kept have to be kept as well.
-        let mut keep = keep;
         let mut todo: Vec<u16> = keep.iter().copied().collect();
         while let Some(glyph) = todo.pop() {
             if let Some(range) = loca.glyph_range(GlyphId(glyph)) {
@@ -50,39 +93,45 @@ pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
                 out[start..][range].fill(0);
             }
         }
+        // Nothing uses the names of glyphs, which are after the header.
+        if let Some((start, table)) = offset(b"post") {
+            out[start..][32..table.len()].fill(0);
+            other.push(start + 32..start + table.len());
+        }
         // Instructions are never executed. They are only copied to PDFs.
-        for tag in tinyres::HINT_TABLES {
+        for tag in [b"cvt ", b"fpgm", b"prep"] {
             if let Some((start, table)) = offset(tag) {
                 out[start..][..table.len()].fill(0);
+                other.push(start..start + table.len());
             }
         }
     }
-    check(data, &out, &keep_all(&face, &out));
+    check(data, &out, &keep);
+    (out, other)
+}
+
+/// What PDF export needs in addition.
+pub fn export(data: &[u8], ranges: &[Range<usize>]) -> Vec<u8> {
+    let mut out = vec![];
+    for range in ranges {
+        out.extend((range.start as u32).to_le_bytes());
+        out.extend((range.len() as u32).to_le_bytes());
+        out.extend(&data[range.clone()]);
+    }
     out
 }
 
-/// The tables with instructions, which PDF export adds again.
-pub fn hints(data: &[u8]) -> Vec<u8> {
-    let raw = ttf_parser::RawFace::parse(data, 0).unwrap();
-    let tables = tinyres::HINT_TABLES.into_iter();
-    tables.filter_map(|tag| raw.table(Tag::from_bytes(tag))).flatten().copied().collect()
-}
-
-/// The glyphs that have the same outline in both versions.
-fn keep_all(face: &Face, out: &[u8]) -> BTreeSet<u16> {
-    let other = Face::from_slice(out, 0).unwrap();
-    (0..face.number_of_glyphs())
-        .map(GlyphId)
-        .filter(|&g| outline(&other, g).is_some() == outline(face, g).is_some())
-        .map(|g| g.0)
-        .collect()
-}
-
-/// Verify that all outlines that are there are correct.
+/// Verify that all outlines are either correct or known to be missing.
 fn check(before: &[u8], after: &[u8], keep: &BTreeSet<u16>) {
     let (a, b) = (Face::from_slice(before, 0).unwrap(), Face::from_slice(after, 0).unwrap());
-    for &glyph in keep {
-        assert_eq!(outline(&a, GlyphId(glyph)), outline(&b, GlyphId(glyph)));
+    for glyph in (0..a.number_of_glyphs()).map(GlyphId) {
+        tinyres::LAST_MISSING.store(0, Ordering::Relaxed);
+        let after = outline(&b, glyph);
+        if tinyres::LAST_MISSING.load(Ordering::Relaxed) != 0 {
+            assert!(!keep.contains(&glyph.0));
+        } else {
+            assert_eq!(outline(&a, glyph), after);
+        }
     }
 }
 
@@ -110,42 +159,102 @@ fn outline(face: &Face, glyph: GlyphId) -> Option<String> {
     Some(path.0)
 }
 
-/// The ranges of the char strings in a CFF table.
-fn char_strings(cff: &[u8]) -> Vec<std::ops::Range<usize>> {
-    // An INDEX has a count, the size of offsets, the offsets, and then the data.
-    let index = |at: usize| {
+/// The parts of a CFF table that are of interest here.
+struct Cff {
+    char_strings: Index,
+    global: Index,
+    local: Index,
+    /// The contents of the string INDEX, which has the names of glyphs.
+    names: Range<usize>,
+    charset: Option<usize>,
+}
+
+/// An INDEX has a count, the size of offsets, the offsets, and then the data.
+struct Index {
+    offsets: Range<usize>,
+    size: usize,
+    ranges: Vec<Range<usize>>,
+    end: usize,
+}
+
+impl Cff {
+    fn parse(cff: &[u8]) -> Self {
+        let names = Index::parse(cff, usize::from(cff[2]));
+        let dicts = Index::parse(cff, names.end);
+        let strings = Index::parse(cff, dicts.end);
+        let global = Index::parse(cff, strings.end);
+        let top = operands(&cff[dicts.ranges[0].clone()]);
+        let private = &top[&18];
+        let start = private[1];
+        let local = operands(&cff[start..][..private[0]]).get(&19).map(|o| start + o[0]);
+        Self {
+            char_strings: Index::parse(cff, top[&17][0]),
+            global,
+            local: local.map(|at| Index::parse(cff, at)).unwrap_or_else(Index::empty),
+            names: strings.ranges[0].start..strings.end,
+            charset: top.get(&15).map(|o| o[0]).filter(|&at| at > 2),
+        }
+    }
+}
+
+impl Index {
+    fn empty() -> Self {
+        Self { offsets: 0..0, size: 0, ranges: vec![], end: 0 }
+    }
+
+    fn parse(cff: &[u8], at: usize) -> Self {
         let count = usize::from(u16::from_be_bytes([cff[at], cff[at + 1]]));
         if count == 0 {
-            return (vec![], at + 2);
+            return Self { end: at + 2, ..Self::empty() };
         }
         let size = usize::from(cff[at + 2]);
-        let offset = |i: usize| {
-            cff[at + 3 + i * size..][..size].iter().fold(0, |n, &b| n << 8 | usize::from(b))
-        };
-        let base = at + 2 + (count + 1) * size;
-        let ranges = (0..count).map(|i| base + offset(i)..base + offset(i + 1)).collect();
-        (ranges, base + offset(count))
-    };
-    let (_, end) = index(usize::from(cff[2]));
-    let (dicts, _) = index(end);
-    // Find the operator for char strings (17) in the top dictionary.
-    let dict = &cff[dicts[0].clone()];
-    let (mut at, mut operand) = (0, 0);
+        let offsets = at + 3..at + 3 + (count + 1) * size;
+        let base = offsets.end - 1;
+        let positions: Vec<_> = cff[offsets.clone()]
+            .chunks(size)
+            .map(|c| base + c.iter().fold(0, |n, &b| n << 8 | usize::from(b)))
+            .collect();
+        let ranges = positions.windows(2).map(|w| w[0]..w[1]).collect();
+        Self { offsets, size, ranges, end: positions[count] }
+    }
+
+    /// Replace items with zeros. Of successive ones, make all but the last empty,
+    /// so that their offsets are the same and compress well.
+    fn leave_out(&self, cff: &mut [u8], out: impl Fn(usize) -> bool) {
+        for (i, range) in self.ranges.iter().enumerate() {
+            if !out(i) {
+                continue;
+            }
+            assert!(cff[range.clone()].first().is_none_or(|&b| b != 0));
+            cff[range.clone()].fill(0);
+            if i > 0 && out(i - 1) {
+                let offsets = &mut cff[self.offsets.clone()];
+                offsets.copy_within((i - 1) * self.size..i * self.size, i * self.size);
+            }
+        }
+    }
+}
+
+/// The integer operands of the operators in a DICT, without two-byte operators.
+fn operands(dict: &[u8]) -> BTreeMap<u8, Vec<usize>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![];
+    let mut at = 0;
     while at < dict.len() {
-        let b = usize::from(dict[at]);
+        let b = dict[at];
         let int = |n: usize| dict[at + 1..][..n].iter().fold(0, |v, &b| v << 8 | usize::from(b));
         at += match b {
-            17 => return index(operand).0,
-            12 => 2,
-            0..=21 => 1,
-            28 => (operand = int(2), 3).1,
-            29 => (operand = int(4), 5).1,
+            12 => (stack.clear(), 2).1,
+            0..=21 => (_ = out.insert(b, std::mem::take(&mut stack)), 1).1,
+            28 => (stack.push(int(2)), 3).1,
+            29 => (stack.push(int(4)), 5).1,
             30 => 2 + dict[at + 1..].iter().position(|b| b & 15 == 15 || b >> 4 == 15).unwrap(),
-            32..=246 => 1,
-            _ => 2,
+            32..=246 => (stack.push(usize::from(b).wrapping_sub(139)), 1).1,
+            247..=250 => (stack.push((usize::from(b) - 247) * 256 + int(1) + 108), 2).1,
+            _ => (stack.push(0), 2).1,
         };
     }
-    panic!("no char strings");
+    out
 }
 
 fn components(glyph: &[u8]) -> Vec<u16> {
@@ -204,9 +313,9 @@ fn text_glyphs(face: &Face) -> BTreeSet<u16> {
     out
 }
 
-fn math_glyphs(face: &Face) -> BTreeSet<u16> {
+fn math_glyphs(face: &Face, more: bool) -> BTreeSet<u16> {
     let mut out = BTreeSet::from([0]);
-    let ranges = [
+    let all = [
         0x20..=0x7e,
         0xa0..=0xff,
         // Greek
@@ -238,7 +347,22 @@ fn math_glyphs(face: &Face) -> BTreeSet<u16> {
     ];
     let feature = |tag, value| Feature::new(Tag::from_bytes(tag), value, ..);
     let forms = [vec![], vec![feature(b"ssty", 1)], vec![feature(b"ssty", 2)], vec![feature(b"dtls", 1)], vec![feature(b"flac", 1)]];
-    for c in ranges.into_iter().flatten().filter_map(char::from_u32) {
+    // What most documents need: Letters, digits, and the most common symbols.
+    let common = [
+        0x20..=0x7e,
+        0x391..=0x3c9,
+        0x3d5..=0x3d5,
+        0x3f5..=0x3f5,
+        0x1d434..=0x1d467,
+        0x1d6fc..=0x1d71b,
+    ];
+    let symbols = "¬±·×÷…′″‴ℎℏℓℝℕℤℚℂ←↑→↓↔↦⇒⇔⇐∀∂∃∅∆∇∈∉∋∎∏∑−∓∕∗∘∙√∝∞∠∣∥∧∨∩∪∫∴∼≃≅≈≔≠≡≤≥≪≫≺≻⊂⊃⊆⊇⊕⊗⊢⊤⊥⊨⋀⋁⋂⋃⋅⋆⋮⋯⋱⌈⌉⌊⌋⟨⟩⟶⟹‖\u{300}\u{301}\u{302}\u{303}\u{304}\u{305}\u{307}\u{308}\u{30c}\u{332}\u{20d7}⏞⏟⏜⏝";
+    let chars: Vec<char> = if more {
+        all.into_iter().flatten().filter_map(char::from_u32).collect()
+    } else {
+        common.into_iter().flatten().filter_map(char::from_u32).chain(symbols.chars()).collect()
+    };
+    for c in chars {
         if face.glyph_index(c).is_some() {
             for features in &forms {
                 shape(face, c.encode_utf8(&mut [0; 4]), features, &mut out);

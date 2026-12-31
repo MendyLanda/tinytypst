@@ -123,10 +123,12 @@ fn add_font(out: &Path, manifest: &mut Vec<Entry>, data: &[u8], partial: bool) {
     fs::write(out.join(&resource), data).unwrap();
     let identity = partial.then(|| {
         let math = infos[0].flags.contains(typst_library::text::FontFlags::MATH);
-        let name = tinyres::partial_font(&resource);
-        fs::write(out.join(name), partial::partial(data, math)).unwrap();
-        if ext == "ttf" {
-            fs::write(out.join(tinyres::font_hints(&resource)), partial::hints(data)).unwrap();
+        for (i, name) in tinyres::partial_fonts(&resource).enumerate() {
+            let (font, other) = partial::partial(data, math, i > 0);
+            fs::write(out.join(name), font).unwrap();
+            // This is the same for all partial versions.
+            let export = partial::export(data, &other);
+            fs::write(out.join(tinyres::font_export(&resource)), export).unwrap();
         }
         let identity = font.data().identity();
         ((identity >> 64) as u64, identity as u64)

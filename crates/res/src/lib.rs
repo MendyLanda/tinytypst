@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 static PROVIDED: Mutex<BTreeMap<String, &'static [u8]>> = Mutex::new(BTreeMap::new());
 static MISSING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -27,37 +28,47 @@ pub fn peek(name: &str) -> Option<&'static [u8]> {
     PROVIDED.lock().unwrap().get(name).copied()
 }
 
-/// The name of the partial version of a font, which lacks outlines of less
-/// common glyphs.
-pub fn partial_font(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) => format!("{stem}.core.{ext}"),
-        None => format!("{name}.core"),
-    }
+/// The names of the partial versions of a font, from small to large. They lack
+/// outlines of less common glyphs. Math fonts have two because of their size.
+pub fn partial_fonts(name: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let more = name.contains("Math").then_some("more");
+    std::iter::once("core").chain(more).map(move |part| format!("{stem}.{part}.{ext}"))
 }
 
-/// The name of the tables that partial TrueType fonts lack because only PDF
-/// export needs them.
-pub fn font_hints(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, _)) => format!("{stem}.hints"),
-        None => format!("{name}.hints"),
-    }
+/// The name of the complete version of a font.
+pub fn complete_font(name: &str) -> String {
+    name.replacen(".core.", ".", 1).replacen(".more.", ".", 1)
 }
 
-/// These tables, in the order in which they are stored.
-pub const HINT_TABLES: [&[u8; 4]; 3] = [b"cvt ", b"fpgm", b"prep"];
+/// The start of the outline that was missing last. This is for making partial
+/// fonts.
+pub static LAST_MISSING: AtomicUsize = AtomicUsize::new(0);
+
+/// The name of what partial fonts lack apart from outlines, because only PDF
+/// export needs it. This is a list of changes, each with the offset and length as
+/// 32-bit numbers and then the data.
+pub fn font_export(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, _)) => format!("{stem}.export"),
+        None => format!("{name}.export"),
+    }
+}
 
 /// Called by the font parser for an outline that looks like one that was left
-/// out. If the data is from a partial font, this requests the complete one.
+/// out. If the data is from a partial font, this requests the next larger one.
 #[cold]
 pub fn missing_outline(data: &[u8]) {
+    LAST_MISSING.store(data.as_ptr() as usize, Ordering::Relaxed);
     let name = PROVIDED.lock().unwrap().iter().find_map(|(name, font)| {
         let inside = font.as_ptr_range().contains(&data.as_ptr());
-        (inside && name.contains(".core.")).then(|| name.replacen(".core.", ".", 1))
+        inside.then(|| name.clone())
     });
-    if let Some(name) = name {
-        miss(&name);
+    let Some(name) = name else { return };
+    let complete = complete_font(&name);
+    if name != complete {
+        let larger = partial_fonts(&complete).skip_while(|n| *n != name).nth(1);
+        miss(larger.as_ref().unwrap_or(&complete));
     }
 }
 
