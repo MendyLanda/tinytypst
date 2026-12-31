@@ -80,6 +80,14 @@ const HYPHENATED = new Set(
   'af be bg ca cs da de el en es et fi fr hr hu is it ka ku la lt mn nl no pl pt ru sk sl sq sr sv tk tr uk'.split(' '),
 );
 
+function countFonts(data) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (data.length < 12) return 0;
+  const tag = view.getUint32(0);
+  if (tag === 0x74746366) return view.getUint32(8); // ttcf
+  return [0x00010000, 0x4f54544f, 0x74727565].includes(tag) ? 1 : 0;
+}
+
 /** One instance of the compiler and what it takes to create it again. */
 class Host {
   engine;
@@ -87,6 +95,8 @@ class Host {
   complete = true;
   /** Resources that the current instance has. */
   has = new Set();
+  /** Whether the instance has to be replaced. */
+  stale = false;
 
   constructor(shared, module, loadDeferred) {
     Object.assign(this, { shared, module, loadDeferred });
@@ -94,16 +104,40 @@ class Host {
 
   /** Create an instance in the same state as the last one. */
   async start() {
-    this.engine = await instantiateEngine(this.module);
-    this.complete = !this.engine.split;
-    this.has.clear();
+    for (;;) {
+      this.engine = await instantiateEngine(this.module);
+      this.complete = !this.engine.split;
+      this.stale = false;
+      this.has.clear();
+      if (this.deferred) await this.complete_(await this.deferred);
+      this.attempt(() => this.#restore());
+      if (!this.stale) return this;
+      await this.fetchDeferred();
+    }
+  }
+
+  /**
+   * Call something that isn't part of a compilation. If it needs code that isn't
+   * there yet, the instance is replaced before the next compilation. So it has
+   * to be something that is restored from the shared state.
+   */
+  attempt(f) {
+    if (this.stale) return undefined;
+    try {
+      return f();
+    } catch (e) {
+      if (!(e instanceof DeferredCode)) throw e;
+      this.stale = true;
+      return undefined;
+    }
+  }
+
+  #restore() {
     const { config, fonts, files, manifest } = this.shared;
     if (manifest) this.engine.wasm.set_fonts(...this.engine.pass(manifest));
     if (config) this.configure(config);
     for (const font of fonts) this.engine.wasm.add_font(...this.engine.pass(font));
     for (const [path, [data, kind]] of files) this.setFile(path, data, kind);
-    if (this.deferred) await this.complete_(await this.deferred);
-    return this;
   }
 
   /** Get the module with the rest of the code. */
@@ -153,6 +187,7 @@ export class Typst {
    * - `loadPackage(spec)`: Returns the `.tar.gz` for a package.
    * - `loadResource(name)`: Overrides how packs are loaded.
    * - `predict`: Set to `false` to only load what is known to be needed.
+   * - `svg`: Default options for rendering, for example `{ compact: true }`.
    * - `inputs`, `html`: See `configure`.
    */
   static async load(options = {}) {
@@ -194,7 +229,7 @@ export class Typst {
       },
       setFonts(manifest) {
         self.#shared.manifest = manifest;
-        self.#main.engine.wasm.set_fonts(...self.#main.engine.pass(manifest));
+        self.#main.attempt(() => self.#main.engine.wasm.set_fonts(...self.#main.engine.pass(manifest)));
       },
       run: (input, date, f) => self.#exclusive(() => self.#run(self.#main, input, date, f)),
       runPdf: (input, date, f) => self.#exclusive(async () => self.#run(await self.#pdfHost(), input, date, f)),
@@ -208,13 +243,14 @@ export class Typst {
   async ready() {
     await this.#exclusive(async () => {
       if (!this.#main.complete) await this.#main.complete_(await this.#main.fetchDeferred());
+      if (this.#main.stale) await this.#main.start();
     });
   }
 
   /** Set `sys.inputs` and enable the experimental HTML feature. */
   configure({ inputs = {}, html = false } = {}) {
     this.#shared.config = { inputs, html };
-    for (const host of this.#hosts()) host.configure(this.#shared.config);
+    for (const host of this.#hosts()) host.attempt(() => host.configure(this.#shared.config));
   }
 
   /** Add or change a file. */
@@ -235,7 +271,7 @@ export class Typst {
   }
 
   #setFile(path, data, kind) {
-    for (const host of this.#hosts()) host.setFile(path, data, kind);
+    for (const host of this.#hosts()) host.attempt(() => host.setFile(path, data, kind));
     if (kind === 2) this.#shared.files.delete(path);
     else this.#shared.files.set(path, [data, kind]);
   }
@@ -243,9 +279,13 @@ export class Typst {
   /** Add a font file (OTF, TTF or a collection). Returns how many fonts it has. */
   addFont(data) {
     data = toBytes(data);
-    const counts = this.#hosts().map(({ engine }) => engine.wasm.add_font(...engine.pass(data)));
-    if (counts[0]) this.#shared.fonts.push(data);
-    return counts[0];
+    const counts = this.#hosts().map((host) =>
+      host.attempt(() => host.engine.wasm.add_font(...host.engine.pass(data))),
+    );
+    // If this isn't known yet, get it from the header.
+    const count = counts[0] ?? countFonts(data);
+    if (count) this.#shared.fonts.push(data);
+    return count;
   }
 
   /** Load packs ahead of time, so that a document needs just one pass. */
@@ -260,14 +300,17 @@ export class Typst {
   compile(input, { date = new Date() } = {}) {
     return this.#exclusive(async () => {
       const host = this.#main;
-      const render = ({ wasm, read }, page, { pretty = false, compact = false, gap = 0 } = {}) =>
+      // Let the background load finish if compilations directly follow another.
+      if (!host.complete && host.deferred) await new Promise((resolve) => setTimeout(resolve));
+      const defaults = { pretty: false, compact: false, gap: 0, ...this.#options.svg };
+      const render = ({ wasm, read }, page, { pretty, compact, gap }) =>
         read(wasm.svg(page ?? -1, pretty, compact, gap));
       let early;
       const report = await this.#run(host, input, date, (engine) => {
         const report = engine.json(engine.wasm.compile());
         // Rendering is synchronous, so if it might need code that isn't there,
         // that has to be found out now.
-        early = host.complete || report.missing ? undefined : report.pages.map((_, i) => render(engine, i));
+        early = host.complete || report.missing ? undefined : report.pages.map((_, i) => render(engine, i, defaults));
         return report;
       });
       const generation = ++this.#generation;
@@ -275,7 +318,9 @@ export class Typst {
         if (generation !== this.#generation) throw new Error('the document was replaced by a newer compilation');
         if (!report.pages.length) throw new Error('there is no document');
         if (page >= report.pages.length) throw new RangeError(`there is no page ${page}`);
-        if (early && page !== undefined && !options?.pretty && !options?.compact) return early[page];
+        options = { ...defaults, ...options };
+        const same = options.pretty === defaults.pretty && options.compact === defaults.compact;
+        if (early && page !== undefined && same) return early[page];
         return render(host.engine, page, options);
       };
       // The document may change until the PDF is requested.
@@ -310,7 +355,7 @@ export class Typst {
       const { files: current } = this.#shared;
       const differ = [...new Set([...files.keys(), ...current.keys()])].filter((p) => files.get(p)?.[0] !== current.get(p)?.[0]);
       const apply = (map) => {
-        for (const path of differ) host.setFile(path, ...(map.get(path) ?? [new Uint8Array(), 2]));
+        for (const path of differ) host.attempt(() => host.setFile(path, ...(map.get(path) ?? [new Uint8Array(), 2])));
       };
       apply(files);
       try {
@@ -369,6 +414,10 @@ export class Typst {
       }
     }
     for (;;) {
+      if (host.stale) {
+        await host.fetchDeferred();
+        await host.start();
+      }
       const { wasm, pass } = host.engine;
       if (!wasm.set_main(...pass(main))) throw new Error(`invalid path: ${main}`);
       if (date) wasm.set_time(Math.floor(date.getTime() / 1000), -date.getTimezoneOffset());
@@ -421,6 +470,6 @@ export class Typst {
     if (host.has.has(name) || engine !== host.engine) return;
     host.has.add(name);
     if (name.startsWith('module/')) await engine.setModule(name.slice(7), data);
-    else engine.provide(name, data);
+    else host.attempt(() => engine.provide(name, data));
   }
 }

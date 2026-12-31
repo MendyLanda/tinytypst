@@ -163,3 +163,107 @@ test('reports resources that fail to load, and recovers', async () => {
   broken = false;
   assert.equal((await typst.compile('Text')).ok, true);
 });
+
+const suitePng = () => fs.readFileSync(path.join(assets, 'images', fs.readdirSync(path.join(assets, 'images')).find((f) => f.endsWith('.png'))));
+
+test('exports PDFs', async () => {
+  const typst = await Typst.load({ inputs: { v: '1' } });
+  typst.setFile('part.typ', 'Original');
+  const doc = await typst.compile('#set document(title: "T")\n#include "part.typ"\n#sys.inputs.v ☃ $integral$');
+  typst.setFile('part.typ', '#panic()');
+  // This is about the document as it was compiled.
+  const pdf = await doc.pdf();
+  assert.equal(Buffer.from(pdf.subarray(0, 5)).toString(), '%PDF-');
+  assert.match(Buffer.from(pdf).toString('latin1'), /%%EOF\s*$/);
+  assert.match(Buffer.from(await doc.pdf({ standards: 'a-2b' })).toString('latin1'), /pdfaid/);
+  await assert.rejects(doc.pdf({ standards: ['1.4', 'a-4'] }), /not compatible/);
+  await assert.rejects(doc.pdf({ standards: ['nope'] }), /unknown PDF standard: nope/);
+  assert.equal((await typst.compile('#include "part.typ"')).ok, false);
+});
+
+test('loads deferred code when it is needed', async () => {
+  const names = [];
+  const dist = path.resolve(import.meta.dirname, '../dist');
+  const typst = await Typst.load({
+    background: false,
+    loadModule: (name) => (names.push(name), WebAssembly.compile(fs.readFileSync(path.join(dist, name)))),
+  });
+  assert.equal((await typst.compile('= Common\n$x^2$ and *text*')).ok, true);
+  assert.deepEqual(names, ['tinytypst.wasm']);
+  // All of the state has to survive that the instance is replaced.
+  typst.setFile('a.yaml', 'x: [1, 2]');
+  typst.setFile('b.bib', '@book{k, title={T}, author={Doe, J}, year=2020}');
+  typst.setFile('i.png', suitePng());
+  typst.configure({ inputs: { a: 'b' } });
+  const doc = await typst.compile(`#assert.eq(yaml("a.yaml").x, (1, 2))
+#assert.eq(sys.inputs.a, "b")
+#image("i.png", width: 1cm) @k #bibliography("b.bib")
+#rect(fill: gradient.conic(red, blue), radius: 2pt) #rect(fill: tiling(size: (3pt, 3pt), circle(radius: 1pt)))`);
+  assert.deepEqual(doc.diagnostics, []);
+  assert.deepEqual(names, ['tinytypst.wasm', 'deferred.wasm']);
+  assert.match(doc.pages[0].svg(), /data:image\/png/);
+});
+
+test('gives the same output before and after loading deferred code', async () => {
+  const typst = await Typst.load({ background: false });
+  const source = '= Title\n#rect(fill: gradient.linear(red, blue)) $sqrt(x)$ `code` #emoji.face';
+  const before = await typst.compile(source);
+  const early = [before.pages[0].svg(), before.svg({ compact: true })];
+  await typst.ready();
+  const after = await typst.compile(source);
+  assert.deepEqual(early, [after.pages[0].svg(), after.svg({ compact: true })]);
+});
+
+test('uses complete fonts for uncommon characters', async () => {
+  const names = [];
+  const packs = path.resolve(import.meta.dirname, '../dist/packs');
+  const typst = await Typst.load({
+    loadResource: (name) => (names.push(name), fs.readFileSync(path.join(packs, name))),
+  });
+  const common = (await typst.compile('Café “quotes” — office')).pages[0].svg();
+  assert.deepEqual(names, ['font/LibertinusSerif-Regular.core.otf']);
+  await typst.compile('Ω и');
+  assert.deepEqual(names.slice(1), ['font/LibertinusSerif-Regular.otf']);
+  assert.equal((await typst.compile('Café “quotes” — office')).pages[0].svg(), common);
+});
+
+test('does not draw blanks if a complete font fails to load', async () => {
+  let offline = true;
+  const packs = path.resolve(import.meta.dirname, '../dist/packs');
+  const typst = await Typst.load({
+    loadResource: (name) => {
+      if (offline && !name.includes('.core.')) throw new Error('offline');
+      return fs.readFileSync(path.join(packs, name));
+    },
+  });
+  await assert.rejects(typst.compile('Ж'), /offline/);
+  await assert.rejects(typst.compile('Ж'), /offline/);
+  offline = false;
+  assert.match((await typst.compile('Ж')).svg(), /<path/);
+});
+
+test('compact SVGs are smaller', async () => {
+  const typst = await Typst.load();
+  const doc = await typst.compile('#lorem(300) #text(red)[Red] #text(gradient.linear(red, blue))[Blue]');
+  const [normal, compact] = [doc.svg(), doc.svg({ compact: true })];
+  assert.ok(compact.length < normal.length * 0.75, `${compact.length} of ${normal.length}`);
+  assert.equal(compact.match(/<use/g).length, normal.match(/<use/g).length);
+});
+
+test('common documents need one pass and no complete fonts', async () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  for (const file of ['docs/letter', 'docs/paper', 'docs/book', 'profile/common']) {
+    const names = [];
+    const modules = [];
+    const typst = await Typst.load({
+      background: false,
+      loadResource: (name) => (names.push(name), fs.readFileSync(path.join(root, 'dist/packs', name))),
+      loadModule: (name) => (modules.push(name), WebAssembly.compile(fs.readFileSync(path.join(root, 'dist', name)))),
+    });
+    const { predictResources } = await import('../dist/index.js');
+    const source = fs.readFileSync(path.join(root, `bench/${file}.typ`), 'utf8');
+    assert.equal((await typst.compile(source)).ok, true);
+    assert.deepEqual(names.filter((name) => !predictResources(source).includes(name)), [], file);
+    assert.deepEqual(modules, ['tinytypst.wasm'], file);
+  }
+});

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use rustybuzz::{Face, Feature, UnicodeBuffer};
+use rustybuzz::{Face, Feature, Script, UnicodeBuffer};
 use ttf_parser::{GlyphId, Tag};
 
 pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
@@ -162,6 +162,10 @@ fn components(glyph: &[u8]) -> Vec<u16> {
 fn shape(face: &Face, text: &str, features: &[Feature], out: &mut BTreeSet<u16>) {
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
+    if face.tables().math.is_some() {
+        // Fonts have variants for scripts only with this.
+        buffer.set_script(Script::from_iso15924_tag(Tag::from_bytes(b"math")).unwrap());
+    }
     let shaped = rustybuzz::shape(face, features, buffer);
     out.extend(shaped.glyph_infos().iter().map(|info| info.glyph_id as u16));
 }
@@ -182,6 +186,13 @@ fn text_glyphs(face: &Face) -> BTreeSet<u16> {
     }
     for c in ascii() {
         shape(face, &format!("ff{c}"), &[], &mut out);
+    }
+    // Typographic superscripts (also for footnotes), subscripts, and small caps.
+    for tag in [b"sups", b"subs", b"smcp"] {
+        let feature = Feature::new(Tag::from_bytes(tag), 1, ..);
+        for c in ascii() {
+            shape(face, c.encode_utf8(&mut [0; 4]), &[feature], &mut out);
+        }
     }
     out
 }

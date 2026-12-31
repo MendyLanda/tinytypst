@@ -148,6 +148,31 @@ index 1bee141..93eb59f 100644
  typed-arena = { workspace = true }
  unicode-math-class = { workspace = true }
  unicode-normalization = { workspace = true }
+diff --git a/crates/typst-library/src/foundations/bytes.rs b/crates/typst-library/src/foundations/bytes.rs
+index 3a09871..8efb7f5 100644
+--- a/crates/typst-library/src/foundations/bytes.rs
++++ b/crates/typst-library/src/foundations/bytes.rs
+@@ -64,6 +64,20 @@ impl Bytes {
+         Self(Arc::new(LazyHash::new(data)))
+     }
+ 
++    /// Create `Bytes` that are considered to be equal to others with this
++    /// [identity](Self::identity).
++    pub fn with_identity<T>(data: T, identity: u128) -> Self
++    where
++        T: AsRef<[u8]> + Send + Sync + 'static,
++    {
++        Self(Arc::new(LazyHash::with_hash(data, identity)))
++    }
++
++    /// The hash that determines equality.
++    pub fn identity(&self) -> u128 {
++        self.0.value_hash()
++    }
++
+     /// Create `Bytes` from anything string-like, implicitly viewing the UTF-8
+     /// representation.
+     ///
 diff --git a/crates/typst-library/src/foundations/plugin.rs b/crates/typst-library/src/foundations/plugin.rs
 index 5e12e34..0bc1508 100644
 --- a/crates/typst-library/src/foundations/plugin.rs
@@ -728,7 +753,7 @@ index 98138aa..2aa8e64 100644
      let select_standard_font = move |font: StandardFont| -> Option<(FontData, u32)> {
          let bytes = match font {
 diff --git a/crates/typst-svg/src/lib.rs b/crates/typst-svg/src/lib.rs
-index f8adafe..9ed13a1 100644
+index f8adafe..e79969b 100644
 --- a/crates/typst-svg/src/lib.rs
 +++ b/crates/typst-svg/src/lib.rs
 @@ -10,7 +10,7 @@ mod write;
@@ -749,26 +774,106 @@ index f8adafe..9ed13a1 100644
  use crate::write::{SvgDisplay, SvgElem, SvgTransform, SvgUrl, SvgWrite};
  
  /// Export a frame into an SVG file.
-@@ -190,6 +190,9 @@ struct SVGRenderer<'a> {
+@@ -32,7 +32,7 @@ use crate::write::{SvgDisplay, SvgElem, SvgTransform, SvgUrl, SvgWrite};
+ pub fn svg(page: &Page, opts: &SvgOptions) -> String {
+     let (size, ts) = page_bleed(page, opts);
+ 
+-    let mut renderer = SVGRenderer::new();
++    let mut renderer = SVGRenderer::new().configured(opts);
+     let mut xml = XmlWriter::new(xml_options(opts.pretty));
+     let mut svg = svg_header(&mut xml, size);
+ 
+@@ -131,7 +131,7 @@ pub fn svg_merged(document: &PagedDocument, opts: &SvgOptions, gap: Abs) -> Stri
+         size.y += page_size.y;
+     }
+ 
+-    let mut renderer = SVGRenderer::new();
++    let mut renderer = SVGRenderer::new().configured(opts);
+     let mut xml = XmlWriter::new(xml_options(opts.pretty));
+     let mut svg = svg_header(&mut xml, size);
+ 
+@@ -182,6 +182,10 @@ pub struct SvgOptions {
+     pub render_bleed: bool,
+     /// Whether to format the SVG in a human-readable way.
+     pub pretty: bool,
++    /// Whether to use a shorter representation of text. This looks exactly the
++    /// same: Colors are specified for whole text runs, defaults are omitted, and
++    /// IDs are shorter.
++    pub compact: bool,
+ }
+ 
+ /// Renders one or multiple frames to an SVG file.
+@@ -190,6 +194,11 @@ struct SVGRenderer<'a> {
      link_resolver: Option<Tracked<'a, LateLinkResolver<'a>>>,
      /// Prepared glyphs.
      glyphs: Deduplicator<Option<RenderedGlyph>>,
 +    /// Everything that is the same for all uses of a glyph. The key is the font's
 +    /// address, the glyph ID, and the font size.
 +    prepared: FxHashMap<(usize, u16, u64), PreparedGlyph>,
++    /// See [`SvgOptions::compact`].
++    compact: bool,
      /// Clip paths are used to clip a group. A clip path is a path that defines
      /// the clipping region. The clip path is referenced by the `clip-path`
      /// attribute of the group. The clip path is in the format of `M x y L x y C
-@@ -273,6 +276,7 @@ impl<'a> SVGRenderer<'a> {
+@@ -273,6 +282,8 @@ impl<'a> SVGRenderer<'a> {
          SVGRenderer {
              link_resolver,
              glyphs: Deduplicator::new('g'),
 +            prepared: FxHashMap::default(),
++            compact: false,
              clip_paths: Deduplicator::new('c'),
              gradients: Deduplicator::new('f'),
              gradient_refs: Deduplicator::new('r'),
+@@ -282,6 +293,19 @@ impl<'a> SVGRenderer<'a> {
+         }
+     }
+ 
++    /// Apply the options.
++    fn configured(mut self, opts: &SvgOptions) -> Self {
++        self.compact = opts.compact;
++        self.glyphs.compact = opts.compact;
++        self.clip_paths.compact = opts.compact;
++        self.gradients.compact = opts.compact;
++        self.gradient_refs.compact = opts.compact;
++        self.conic_subgradients.compact = opts.compact;
++        self.tilings.compact = opts.compact;
++        self.tiling_refs.compact = opts.compact;
++        self
++    }
++
+     /// Render a page with the given transform.
+     fn render_page(
+         &mut self,
+@@ -478,12 +502,13 @@ fn svg_header_with_custom_attrs(
+ #[derive(Debug, Default, Clone)]
+ struct Deduplicator<T> {
+     kind: char,
++    compact: bool,
+     map: IndexMap<u128, T, FxBuildHasher>,
+ }
+ 
+ impl<T> Deduplicator<T> {
+     fn new(kind: char) -> Self {
+-        Self { kind, map: IndexMap::default() }
++        Self { kind, compact: false, map: IndexMap::default() }
+     }
+ 
+     /// Inserts a value into the vector. If the hash is already present, returns
+@@ -506,7 +531,11 @@ impl<T> Deduplicator<T> {
+         K: Hash,
+         F: FnOnce() -> T,
+     {
+-        let hash = typst_utils::hash128(&key);
++        let mut hash = typst_utils::hash128(&key);
++        if self.compact {
++            // Collisions are still very unlikely with 15 digits.
++            hash >>= 128 - 60;
++        }
+         let val = self.map.entry(hash).or_insert_with(f);
+         (DedupId(self.kind, hash), val)
+     }
 diff --git a/crates/typst-svg/src/text.rs b/crates/typst-svg/src/text.rs
-index 629e438..775a4ad 100644
+index 629e438..d10dedb 100644
 --- a/crates/typst-svg/src/text.rs
 +++ b/crates/typst-svg/src/text.rs
 @@ -1,14 +1,14 @@
@@ -828,7 +933,7 @@ index 629e438..775a4ad 100644
  impl SVGRenderer<'_> {
      /// Render a text item. The text is rendered as a group of glyphs. We will
      /// try to render the text as SVG first, then bitmap, then outline. If none
-@@ -38,6 +71,16 @@ impl SVGRenderer<'_> {
+@@ -38,6 +71,21 @@ impl SVGRenderer<'_> {
          let state = state.pre_concat(Transform::scale(Ratio::one(), -Ratio::one()));
          svg.attr("transform", SvgTransform(state.transform));
  
@@ -842,10 +947,15 @@ index 629e438..775a4ad 100644
 +            _ => None,
 +        };
 +
++        let compact = self.compact && solid.is_some();
++        if compact && let Some(color) = &solid && color != "#000000" {
++            svg.attr("fill", color);
++        }
++
          let mut x = Abs::pt(0.0);
          let mut y = Abs::pt(0.0);
          for glyph in &text.glyphs {
-@@ -45,36 +88,59 @@ impl SVGRenderer<'_> {
+@@ -45,36 +93,68 @@ impl SVGRenderer<'_> {
              let x_offset = x + glyph.x_offset.at(text.size);
              let y_offset = y + glyph.y_offset.at(text.size);
  
@@ -865,6 +975,14 @@ index 629e438..775a4ad 100644
 +                }
 +                PreparedKind::Path(aspect_ratio) => {
 +                    let mut use_ = svg.elem("use");
++                    if compact {
++                        use_.attr("href", &prepared.href);
++                        for (name, value) in [("x", x_offset), ("y", y_offset)] {
++                            if value != Abs::zero() {
++                                use_.attr(name, value.to_pt());
++                            }
++                        }
++                    } else {
 +                    use_.attr("xlink:href", &prepared.href)
 +                        .attr("x", x_offset.to_pt())
 +                        .attr("y", y_offset.to_pt());
@@ -878,6 +996,7 @@ index 629e438..775a4ad 100644
 +                        let ts = Transform::translate(x_offset, y_offset);
 +                        let state = state.pre_concat(ts);
 +                        self.paint_path_glyph(&mut use_, &state, text, aspect_ratio);
++                    }
 +                    }
 +                }
 +            }
@@ -925,7 +1044,7 @@ index 629e438..775a4ad 100644
          } else {
              // Image glyphs apply a `scale` at use site, since colr, svg-, and
              // bitmap glyph images are usually quite large, and having one glyph
-@@ -84,11 +150,16 @@ impl SVGRenderer<'_> {
+@@ -84,11 +164,16 @@ impl SVGRenderer<'_> {
                  let frame = glyph_frame(&text.font, glyph_id.0)?;
                  Some(RenderedGlyph::Frame(frame))
              });
@@ -946,7 +1065,7 @@ index 629e438..775a4ad 100644
      }
  
      /// Write a reference to an image glyph that is stored in font units.
-@@ -110,52 +181,27 @@ impl SVGRenderer<'_> {
+@@ -110,52 +195,27 @@ impl SVGRenderer<'_> {
              .attr("transform", SvgTransform(ts));
      }
  
@@ -1007,3 +1126,33 @@ index 629e438..775a4ad 100644
              );
          }
      }
+diff --git a/crates/typst-utils/src/hash.rs b/crates/typst-utils/src/hash.rs
+index df0046b..52f9500 100644
+--- a/crates/typst-utils/src/hash.rs
++++ b/crates/typst-utils/src/hash.rs
+@@ -90,6 +90,13 @@ impl<T> LazyHash<T> {
+         Self { hash: HashLock::new(), value }
+     }
+ 
++    /// Wraps an item, using a hash other than that of the value.
++    pub fn with_hash(value: T, hash: u128) -> Self {
++        let this = Self::new(value);
++        this.hash.get_or_insert_with(|| hash);
++        this
++    }
++
+     /// Returns the wrapped value.
+     #[inline]
+     pub fn into_inner(self) -> T {
+@@ -98,6 +105,11 @@ impl<T> LazyHash<T> {
+ }
+ 
+ impl<T: Hash + ?Sized + 'static> LazyHash<T> {
++    /// The hash of the value.
++    pub fn value_hash(&self) -> u128 {
++        self.load_or_compute_hash()
++    }
++
+     /// Get the hash or compute it if not set yet.
+     #[inline]
+     fn load_or_compute_hash(&self) -> u128 {

@@ -71,6 +71,8 @@ export interface LoadOptions {
    * Set to `false` to only load it when it is needed.
    */
   background?: boolean;
+  /** Default options for rendering. */
+  svg?: SvgOptions & { gap?: number };
   /** Values for `sys.inputs`. */
   inputs?: Record<string, string>;
   /** Enable Typst's experimental HTML export. */

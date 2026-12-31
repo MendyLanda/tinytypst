@@ -38,7 +38,7 @@ const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
 for (const name of browsers) {
   const browser = await playwright[name].launch();
   for (const doc of docs) {
-    for (const engine of only ? [only] : ['tinytypst', 'typstts']) {
+    for (const engine of only ? [only] : ['tinytypst', 'compact', 'typstts']) {
       const results = [];
       for (let i = 0; i < runs; i++) {
         const page = await browser.newPage();
