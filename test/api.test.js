@@ -1,8 +1,10 @@
 // Tests the public interface of the built package: node --test test/api.test.js
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { Typst, untar } from '../dist/index.js';
 
@@ -477,4 +479,88 @@ test('a replaced instance gets what was already downloaded', async () => {
   const doc = await typst.compile('$cal(F)$ #yaml(bytes("a: 1")).a');
   assert.deepEqual(doc.diagnostics, []);
   assert.deepEqual(names.sort(), ['font/LibertinusSerif-Regular.core.otf', 'font/NewCMMath-Book.more.otf']);
+});
+
+
+const invoice = (seed) => `#set document(title: "Invoice ${seed}")
+= Invoice ${seed}
+#table(columns: 3, ${Array.from({ length: 70 }, (_, i) => `[Service ${seed}-${i}], [${i}], [${seed * i}.00]`).join(', ')})`;
+
+test('memory does not grow with different documents with `lowMemory`', async (t) => {
+  const { slice } = ArrayBuffer.prototype;
+  const run = async (lowMemory) => {
+    const { typst } = await recorded({ lowMemory });
+    await typst.ready({ pdf: true });
+    const { memory } = typst[Symbol.for('tinytypst.engine')].engine.wasm;
+    let copies = 0;
+    ArrayBuffer.prototype.slice = function (...args) {
+      if (this === memory.buffer) copies++;
+      return slice.apply(this, args);
+    };
+    t.after(() => (ArrayBuffer.prototype.slice = slice));
+    const [sizes, pdfs] = [[], []];
+    for (let i = 0; i < 15; i++) {
+      const doc = await typst.compile(invoice(i), { date });
+      pdfs.push(await doc.pdf({ standards: 'a-2b' }));
+      sizes.push(memory.buffer.byteLength / 2 ** 20);
+    }
+    ArrayBuffer.prototype.slice = slice;
+    return { sizes, pdfs, copies };
+  };
+  const [normal, low] = [await run(false), await run(true)];
+  low.pdfs.forEach((pdf, i) => same(pdf, normal.pdfs[i]));
+  assert.equal(low.copies, 0);
+  assert.ok(normal.copies > 0);
+  const text = `${low.sizes.map((s) => s.toFixed(1))} instead of ${normal.sizes.map((s) => s.toFixed(1))} MB`;
+  assert.ok(low.sizes[14] <= low.sizes[2] * 1.1 && low.sizes[14] < normal.sizes[14] * 0.6, text);
+});
+
+test('documents stay usable with `lowMemory`', async () => {
+  const { typst, modules } = await recorded({ lowMemory: true, background: false, html: true });
+  const old = await typst.compile('= Old $x^2$', { date });
+  const svg = old.svg();
+  const pdf = await old.pdf();
+  assert.deepEqual(modules, ['tinytypst.wasm', 'deferred.wasm', 'pdf.wasm', 'pdf-rare.wasm']);
+  assert.equal(old.svg(), svg);
+  same(await old.pdf(), pdf);
+  const current = await typst.compile('Current');
+  const before = current.svg();
+  same(await old.pdf(), pdf);
+  assert.equal(current.svg(), before);
+  assert.match((await typst.compileHtml('= Title')).html, /<h2>Title<\/h2>/);
+  await assert.rejects((await typst.compile('Text')).pdf({ standards: ['1.4', 'a-4'] }), /not compatible/);
+});
+
+test('recovers from a crash when exporting with `lowMemory`', async () => {
+  const { typst } = await recorded({ lowMemory: true });
+  const expected = await (await typst.compile('Text', { date })).pdf();
+  const doc = await typst.compile('Text', { date });
+  typst[Symbol.for('tinytypst.engine')].engine.json = () => {
+    throw new WebAssembly.RuntimeError('unreachable');
+  };
+  await assert.rejects(doc.pdf(), /the compiler crashed/);
+  same(await (await typst.compile('Text', { date })).pdf(), expected);
+});
+
+test('works without knowing its URL if everything is provided', async (t) => {
+  // Like after bundling for a server, where `import.meta.url` can be undefined.
+  const dist = path.resolve(import.meta.dirname, '../dist');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tinytypst-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+  for (const name of ['index.js', 'host.js', 'languages.js']) {
+    fs.writeFileSync(path.join(dir, name), fs.readFileSync(path.join(dist, name), 'utf8').replaceAll('import.meta.url', 'undefined'));
+  }
+  const { Typst } = await import(pathToFileURL(path.join(dir, 'index.js')));
+  const loadModule = (name) => WebAssembly.compile(fs.readFileSync(path.join(dist, name)));
+  const typst = await Typst.load({ wasm: await loadModule('tinytypst.wasm'), loadModule });
+  typst.addFont(fs.readFileSync(path.join(assets, 'fonts/Roboto-Regular.ttf')));
+  const text = (body) => `#set text(font: "Roboto", fallback: false)\n${body}`;
+  const doc = await typst.compile(text('Text'));
+  assert.deepEqual(doc.diagnostics, []);
+  assert.equal(Buffer.from((await doc.pdf()).subarray(0, 5)).toString(), '%PDF-');
+  // A glyph that is missing is an error of the document, not one of loading.
+  await assert.rejects((await typst.compile(text('漢'))).pdf({ standards: 'a-2b' }), (e) => e.diagnostics.length === 1);
+  await assert.rejects(typst.compile('Default font'), /`assets`/);
+  await assert.rejects(Typst.load(), /can't load tinytypst.wasm.*`assets`/);
 });

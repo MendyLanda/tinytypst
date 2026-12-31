@@ -60,6 +60,7 @@ for (const [name, source] of Object.entries(features)) {
     fresh.setFile(file, fs.readFileSync(path.join(root, 'bench/profile/pdf', image)));
   }
   const doc = await fresh.compile(source);
+  fresh[Symbol.for('tinytypst.engine')].engine.wasm.forget(10);
   if (!doc.ok && name !== 'error') throw new Error(`${name} has errors: ${JSON.stringify(doc.diagnostics)}`);
   if (doc.ok) for (const options of [{}, { compact: true }]) doc.pages.forEach((page) => page.svg(options));
   record(fresh);

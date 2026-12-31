@@ -1,6 +1,6 @@
 {
   "name": "tinytypst",
-  "version": "0.15.1",
+  "version": "0.15.101",
   "description": "The Typst compiler for browsers, small and fast to load",
   "keywords": [
     "typst",

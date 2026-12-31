@@ -52,7 +52,10 @@ export type Input = string | { main: string };
 type Awaitable<T> = T | Promise<T>;
 
 export interface LoadOptions {
-  /** URL of the directory with the `.wasm` files and `packs/`. */
+  /**
+   * URL of the directory with the `.wasm` files and `packs/`. By default, the
+   * one with this module. Not needed for what the other options provide.
+   */
   assets?: string | URL;
   /** The engine, if it shouldn't be loaded from `assets`. */
   wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
@@ -76,6 +79,12 @@ export interface LoadOptions {
    * Set to `false` to only load it when it is needed.
    */
   background?: boolean;
+  /**
+   * For servers, which compile a different document each time. Drops cached
+   * results after each compilation and export, and exports without temporarily
+   * copying the memory. Editing a document is slower with this.
+   */
+  lowMemory?: boolean;
   /** Default options for rendering. */
   svg?: SvgOptions & { gap?: number };
   /** Values for `sys.inputs`. */
@@ -86,8 +95,11 @@ export interface LoadOptions {
 
 export class Typst {
   static load(options?: LoadOptions): Promise<Typst>;
-  /** Wait until all code is loaded, for example before going offline. */
-  ready(): Promise<void>;
+  /**
+   * Wait until all code for compiling is loaded, for example before going
+   * offline. With `pdf`, also the code for exporting PDFs.
+   */
+  ready(options?: { pdf?: boolean }): Promise<void>;
   configure(options: { inputs?: Record<string, string>; html?: boolean }): void;
   setFile(path: string, data: FileData): void;
   removeFile(path: string): void;
