@@ -20,7 +20,7 @@ See [all benchmarks](#benchmarks), including the few where typst.ts is faster.
 | Canvas rendering | ❌ | ✅ |
 | Semantic tokens, queries, and syntax trees for editors | ❌ | ✅ |
 | Precompiled documents, React and Angular components | ❌ | ✅ |
-| Maturity | Alpha | Established |
+| Maturity | New | Established |
 
 **Use tinytypst** to compile Typst in the browser and show it as SVG or export a PDF.
 **Stay with typst.ts** if you need something that only it has.
