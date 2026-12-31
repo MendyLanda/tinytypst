@@ -22,7 +22,9 @@ $ f(x) = cases(1 &"if" x in QQ, 0 &"otherwise") $
 {"a": [1, true]}
 ```
 #let f(x, y: 1) = { if x > y { return x }; y }
-#f(2, y: 3) #let (a, b) = (1, 2) #{ a + b } #(a: 1).at("a") #"%".repeat(3) #assert(true)
+#f(2, y: 3)
+#let (a, b) = (1, 2)
+#{ a + b } #(a: 1).at("a") #"%".repeat(3) #assert(true)
 #set heading(numbering: none, outlined: false)
 == Plain
 #align(right)[Right] #h(1em) #linebreak() #pagebreak(weak: true)

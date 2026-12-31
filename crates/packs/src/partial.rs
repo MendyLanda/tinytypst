@@ -50,8 +50,8 @@ pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
                 out[start..][range].fill(0);
             }
         }
-        // Instructions are never executed.
-        for tag in [b"fpgm", b"prep", b"cvt "] {
+        // Instructions are never executed. They are only copied to PDFs.
+        for tag in tinyres::HINT_TABLES {
             if let Some((start, table)) = offset(tag) {
                 out[start..][..table.len()].fill(0);
             }
@@ -59,6 +59,13 @@ pub fn partial(data: &[u8], math: bool) -> Vec<u8> {
     }
     check(data, &out, &keep_all(&face, &out));
     out
+}
+
+/// The tables with instructions, which PDF export adds again.
+pub fn hints(data: &[u8]) -> Vec<u8> {
+    let raw = ttf_parser::RawFace::parse(data, 0).unwrap();
+    let tables = tinyres::HINT_TABLES.into_iter();
+    tables.filter_map(|tag| raw.table(Tag::from_bytes(tag))).flatten().copied().collect()
 }
 
 /// The glyphs that have the same outline in both versions.

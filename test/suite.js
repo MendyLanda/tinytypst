@@ -93,20 +93,16 @@ export async function runTests(tests, hashes, env, onResult = () => {}) {
         else if (hashes.html[test.name]) problems.push('no document');
       }
       if (env.pdf && test.compile.Paged) {
-        const report = await internal.runPdf(main, date, ({ json, wasm }) => json(wasm.compile()));
-        if (report.pages.length) {
+        const setTitle = ({ wasm, pass }) => wasm.set_title(...pass(test.name));
+        const { report: result, data } = await internal.runPdf(main, date, setTitle, { standards: test.pdfStandards });
+        if (!result.pages) {
           const { errors } = test.export.pdf ?? { errors: [] };
-          const { json, pass, read, wasm } = internal.pdfEngine;
-          wasm.set_title(...pass(test.name));
-          const standards = test.pdfStandards.join(',');
-          const result = json(wasm.pdf(...pass(standards), true));
-          if (result.missing) problems.push(`PDF export needs ${result.missing}`);
           compare('pdf', result, { errors, warnings: [] });
           const want = hashes.pdf[test.name];
           if (want && !result.diagnostics.length) {
             counts.pdf++;
-            wasm.pdf_data();
-            const got = read(wasm.hash_output());
+            // The exported data still is the engine's output.
+            const got = data && read(engine.wasm.hash_output());
             if (got !== want) problems.push(`pdf hash is ${got} instead of ${want}`);
           }
         }
@@ -122,6 +118,64 @@ export async function runTests(tests, hashes, env, onResult = () => {}) {
     onResult(test, problems);
   }
   return { counts, failures };
+}
+
+/**
+ * Check that code and constants that aren't there yet are never used unnoticed:
+ * An instance that starts without them has to have the same results.
+ */
+export async function runIsolated(tests, env) {
+  const modules = new Map();
+  const loaded = {}; // How often each module was needed
+  const load = async (count) => {
+    const typst = await Typst.load({
+      wasm: (env.module ??= await WebAssembly.compile(env.wasm)),
+      loadModule: async (name) => {
+        if (count) loaded[name] = (loaded[name] ?? 0) + 1;
+        if (!modules.has(name)) modules.set(name, await env.loadModule(name));
+        return modules.get(name);
+      },
+      loadResource: env.loadResource,
+      readFile: env.readFile,
+      loadPackage: () => null,
+      predict: false,
+      background: false,
+      svg: { pretty: true, gap: 1 },
+    });
+    typst[Symbol.for('tinytypst.engine')].setFonts(env.fonts);
+    for (const [path, data] of env.packageFiles) typst.setFile(path, data);
+    return typst;
+  };
+  const complete = await load(false);
+  await complete.ready();
+  const failures = [];
+  const counts = { tests: 0, passed: 0, svg: 0, pdf: 0 };
+  const date = new Date(43200e3);
+  for (const test of tests) {
+    if (!test.compile.Paged) continue;
+    counts.tests++;
+    const run = async (typst) => {
+      typst.setFile(test.path, test.text);
+      const doc = await typst.compile({ main: test.path }, { date });
+      const svg = doc.ok ? doc.svg() : undefined;
+      const pdf = doc.ok && (await doc.pdf({ standards: test.pdfStandards }).catch((e) => new TextEncoder().encode(e.message)));
+      const after = doc.ok ? doc.svg() : undefined;
+      typst.removeFile(test.path);
+      return { diagnostics: JSON.stringify(doc.diagnostics), svg, after, pdf };
+    };
+    try {
+      const [want, got] = [await run(complete), await run(await load(true))];
+      const problems = ['diagnostics', 'svg', 'after'].filter((key) => got[key] !== want[key]);
+      if (got.svg !== got.after) problems.push('exporting changed the document');
+      if (want.pdf && (want.pdf.length !== got.pdf.length || want.pdf.some((v, i) => v !== got.pdf[i]))) problems.push('pdf');
+      if (want.svg) counts.svg++, counts.pdf++;
+      if (problems.length) failures.push({ name: test.name, problems });
+      else counts.passed++;
+    } catch (e) {
+      failures.push({ name: test.name, problems: [String(e.stack ?? e).slice(0, 1500)] });
+    }
+  }
+  return { counts, failures, loaded };
 }
 
 /** Parse the oracle's output and the reference hashes from Typst's repository. */
