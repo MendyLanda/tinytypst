@@ -1,10 +1,12 @@
-// Records which functions are used: node scripts/profile.js <instrumented engine> <output>
+// Records which functions are used by the compiler, and with PDF export:
+//   node scripts/profile.js <instrumented engine> <output> <output with PDF export>
 import fs from 'node:fs';
 import path from 'node:path';
 import { Typst } from '../js/index.js';
 
 const root = path.resolve(import.meta.dirname, '..');
-const docs = fs.readdirSync(path.join(root, 'bench/profile')).map((f) => fs.readFileSync(path.join(root, 'bench/profile', f), 'utf8'));
+const read = (dir) => fs.readdirSync(path.join(root, dir)).filter((f) => f.endsWith('.typ')).map((f) => fs.readFileSync(path.join(root, dir, f), 'utf8'));
+const docs = read('bench/profile');
 const typst = await Typst.load({
   wasm: fs.readFileSync(process.argv[2]),
   readFile: () => null,
@@ -37,7 +39,29 @@ for (const source of docs) {
 }
 internal.setFonts(fs.readFileSync(path.join(root, 'build/fonts.bin')));
 const { wasm } = internal.engine;
-const len = wasm.__write_profile(0, 0);
-const ptr = wasm.alloc(len);
-wasm.__write_profile(ptr, len);
-fs.writeFileSync(process.argv[3], new Uint8Array(wasm.memory.buffer, ptr, len));
+const save = (file) => {
+  const len = wasm.__write_profile(0, 0);
+  const ptr = wasm.alloc(len);
+  wasm.__write_profile(ptr, len);
+  fs.writeFileSync(file, new Uint8Array(wasm.memory.buffer, ptr, len));
+};
+save(process.argv[3]);
+
+for (const name of ['photo.jpg', 'icon.png', 'gray.png']) typst.setFile(name, fs.readFileSync(path.join(root, 'bench/profile/pdf', name)));
+for (const source of [...docs, ...read('bench/profile/pdf')]) {
+  const doc = await typst.compile(source);
+  if (!doc.ok) {
+    console.error(`skipped a document: ${JSON.stringify(doc.diagnostics)}`);
+    continue;
+  }
+  await doc.pdf();
+  await doc.pdf({ tagged: false });
+}
+// Errors are of interest here as well.
+for (const name of ['export.typ', 'features.typ']) {
+  const doc = await typst.compile(fs.readFileSync(path.join(root, 'bench/profile/pdf', name), 'utf8'));
+  for (const standards of ['1.4', '2.0', 'a-1b', 'a-2b', 'a-3a', 'a-4', 'ua-1']) await doc.pdf({ standards }).catch(() => {});
+}
+await (await typst.compile('Edited')).pdf();
+await (await typst.compile('Error')).pdf({ standards: 'x' }).catch(() => {});
+save(process.argv[4]);

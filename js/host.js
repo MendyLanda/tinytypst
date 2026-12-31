@@ -29,14 +29,11 @@ const PROTOCOL = [
 ];
 
 /**
- * Thrown when the engine calls code that hasn't been loaded yet. The instance
- * can't be used afterwards because the call was aborted midway.
+ * Thrown through a plugin when it calls back into the engine and that needs code
+ * that hasn't been loaded yet, so that it isn't mistaken for an error of the
+ * plugin. Without a plugin in between, it is a normal trap.
  */
-export class DeferredCode extends Error {}
-
-const notLoaded = () => {
-  throw new DeferredCode('this code has not been loaded yet');
-};
+class DeferredCode extends Error {}
 
 function slots() {
   const items = [];
@@ -58,6 +55,7 @@ export async function instantiateEngine(module) {
   let out = new Uint8Array();
   let error = '';
   let wasm;
+  let parts = 0; // How many of the modules with the rest of the code are there
 
   const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
   const pluginMemory = (id) => instances.get(id).exports.memory;
@@ -102,7 +100,13 @@ export async function instantiateEngine(module) {
       for (const { module: from, name } of WebAssembly.Module.imports(modules.get(id))) {
         const index = from === 'typst_env' ? PROTOCOL.indexOf(name) : -1;
         if (index >= 0) {
-          (object[from] ??= {})[name] = (a, b) => wasm.wasm_callback(index, a, b);
+          (object[from] ??= {})[name] = (a, b) => {
+            try {
+              return wasm.wasm_callback(index, a, b);
+            } catch (e) {
+              throw parts === 0 && e instanceof WebAssembly.RuntimeError ? new DeferredCode(e.message) : e;
+            }
+          };
         }
       }
       try {
@@ -188,13 +192,11 @@ export async function instantiateEngine(module) {
     },
   };
 
-  // The build moves rarely used functions into a second module, and puts
-  // imported placeholders in their place until that one is there.
-  const placeholders = {};
-  for (const { module: from, name } of WebAssembly.Module.imports(module)) {
-    if (from !== 'tiny') (placeholders[from] ??= {})[name] = notLoaded;
-  }
-  wasm = (await WebAssembly.instantiate(module, { tiny: imports, ...placeholders })).exports;
+  wasm = (await WebAssembly.instantiate(module, { tiny: imports })).exports;
+  // The build moves functions that aren't always needed into other modules, for
+  // which this one has additional exports. Calling such a function is a trap
+  // until its module is there. Builds for development are in one piece.
+  if (!Object.keys(wasm).some((name) => name.startsWith('%'))) parts = Infinity;
 
   /** Copy data into the engine, which takes ownership of it. */
   const pass = (data) => {
@@ -212,15 +214,44 @@ export async function instantiateEngine(module) {
     readBytes: (len) => bytes(wasm.output(), len >>> 0).slice(),
     json: (len) => JSON.parse(read(len)),
     provide: (name, data) => wasm.provide(...pass(name), ...pass(data)),
-    /** Whether some of the code is in another module. */
-    split: Object.keys(placeholders).length > 0,
-    /** Add the code that was left out. */
-    async loadDeferred(module) {
+    /** How many of the modules with the rest of the code are there. */
+    get parts() {
+      return parts;
+    },
+    /**
+     * Whether an error can mean that code was called that isn't there yet. After
+     * that, the instance is unusable because the call was aborted midway.
+     */
+    isDeferred: (error, needed) =>
+      parts < needed && (error instanceof DeferredCode || error instanceof WebAssembly.RuntimeError),
+    /**
+     * Remember the current state. Returns a function to go back to it, also after
+     * a call was aborted, or nothing if that's not possible.
+     */
+    save() {
+      const globals = Object.values(wasm).filter((v) => v instanceof WebAssembly.Global);
+      if (!globals.length) return undefined;
+      const values = globals.map((global) => global.value);
+      let copy;
+      try {
+        copy = wasm.memory.buffer.slice(0);
+      } catch {
+        return undefined; // Out of memory
+      }
+      return () => {
+        // Memory can't shrink, but what was added isn't known to the allocator.
+        new Uint8Array(wasm.memory.buffer).set(new Uint8Array(copy));
+        globals.forEach((global, i) => (global.value = values[i]));
+      };
+    },
+    /** Add the next module with code. */
+    async addPart(module) {
       const primary = {};
       for (const { module: from, name } of WebAssembly.Module.imports(module)) {
         (primary[from] ??= {})[name] = from === 'tiny' ? imports[name] : wasm[name];
       }
       await WebAssembly.instantiate(module, primary);
+      parts++;
     },
     async setModule(name, module) {
       extra[name] = (await WebAssembly.instantiate(module, {})).exports;

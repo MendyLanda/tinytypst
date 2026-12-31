@@ -36,7 +36,7 @@ export interface Document {
   pages: Page[];
   /** All pages in a single SVG, separated by `gap` points. */
   svg(options?: SvgOptions & { gap?: number }): string;
-  /** Export as PDF. Loads another module when it is first used. */
+  /** Export as PDF. Loads more code when it is first used. */
   pdf(options?: PdfOptions): Promise<Uint8Array>;
 }
 

@@ -13,27 +13,21 @@ optimize() {
 }
 wasm=wasm32-unknown-unknown/release
 if [ "${1:-}" = --suite ]; then
-  out=build/suite features=suite, name=suite
+  out=build/suite features=suite name=suite
   rm -f build/suite/*.wasm
 else
   out=dist features= name=engine
   rm -rf dist && mkdir -p dist
 fi
 # The builds are independent of each other.
-scripts/variant.sh "$target/$name" "$level" -p tinytypst-engine --features "$features" &
+# Splitting the engine needs to know what refers to what.
+EXTRA_RUSTFLAGS=-Clink-arg=--emit-relocs scripts/variant.sh "$target/$name" "$level" -p tinytypst-engine --features "$features" &
 engine=$!
-scripts/variant.sh "$target/$name-pdf" "$level" -p tinytypst-engine --features "${features}pdf" &
-pdf=$!
 scripts/variant.sh "$target/extra" z -p tinytypst-pdfimage -p tinytypst-collate
 optimize "$target/extra/$wasm/tinytypst_pdfimage.wasm" "$out/pdfimage.wasm"
 optimize "$target/extra/$wasm/tinytypst_collate.wasm" "$out/collate.wasm"
-wait $pdf
-optimize "$target/$name-pdf/$wasm/tinytypst_engine.wasm" "$out/pdf.wasm" &
-pdf=$!
 wait $engine
-optimize "$target/$name/$wasm/tinytypst_engine.wasm" "build/$name.wasm"
-scripts/split.sh "build/$name.wasm" "$out"
-wait $pdf
+node scripts/split.js "$target/$name/$wasm/tinytypst_engine.wasm" "$out"
 if [ "$out" = dist ]; then
   cp js/* dist/
   cp -r build/packs dist/packs

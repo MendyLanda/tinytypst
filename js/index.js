@@ -1,4 +1,4 @@
-import { DeferredCode, instantiateEngine } from './host.js';
+import { instantiateEngine } from './host.js';
 
 /** Loads assets that ship with this package. Uses `fetch`, or `fs` in Node. */
 async function loadAsset(base, name) {
@@ -88,31 +88,78 @@ function countFonts(data) {
   return [0x00010000, 0x4f54544f, 0x74727565].includes(tag) ? 1 : 0;
 }
 
+/**
+ * The modules with code that isn't always needed, in the order in which they have
+ * to be loaded.
+ */
+const PARTS = ['deferred.wasm', 'pdf.wasm', 'pdf-rare.wasm'];
+/** How many of them there have to be so that nothing can be missing. */
+const COMPILE = 1;
+const EXPORT = 3;
+
+/** The downloads of `PARTS`, which are shared between instances. */
+class Parts {
+  #downloads = [];
+
+  constructor(loadModule) {
+    this.loadModule = loadModule;
+  }
+
+  fetch(index) {
+    if (!this.#downloads[index]) {
+      const download = Promise.resolve(this.loadModule(PARTS[index]));
+      this.#downloads[index] = download;
+      download.catch(() => (this.#downloads[index] = undefined));
+    }
+    return this.#downloads[index];
+  }
+
+  /** How many are there or on their way. */
+  get requested() {
+    return this.#downloads.findLastIndex((download) => download) + 1;
+  }
+}
+
+/** Export the document that an engine has. */
+function writePdf({ wasm, pass, json, readBytes }, { standards = [], tagged = true } = {}) {
+  const report = json(wasm.pdf(...pass([].concat(standards).join(',')), tagged));
+  return { report, missing: report.missing, data: report.missing || report.diagnostics.length ? undefined : readBytes(wasm.pdf_data()) };
+}
+
+const crash = (error) =>
+  error instanceof WebAssembly.RuntimeError ? new Error(`the compiler crashed: ${error.message}`, { cause: error }) : error;
+
 /** One instance of the compiler and what it takes to create it again. */
 class Host {
   engine;
-  /** Whether all code is there. */
-  complete = true;
+  /** The document that the instance has. */
+  document;
   /** Resources that the current instance has. */
   has = new Set();
   /** Whether the instance has to be replaced. */
   stale = false;
 
-  constructor(shared, module, loadDeferred) {
-    Object.assign(this, { shared, module, loadDeferred });
+  constructor(shared, module, parts) {
+    Object.assign(this, { shared, module, parts });
+  }
+
+  /** Whether everything is there to compile. */
+  get complete() {
+    return this.engine.parts >= COMPILE;
   }
 
   /** Create an instance in the same state as the last one. */
   async start() {
     for (;;) {
       this.engine = await instantiateEngine(this.module);
-      this.complete = !this.engine.split;
+      this.document = undefined;
       this.stale = false;
       this.has.clear();
-      if (this.deferred) await this.complete_(await this.deferred);
+      // Everything that was requested before is most likely needed again.
+      await this.load(this.parts.requested);
       this.attempt(() => this.#restore());
       if (!this.stale) return this;
-      await this.fetchDeferred();
+      await this.parts.fetch(0);
     }
   }
 
@@ -126,7 +173,7 @@ class Host {
     try {
       return f();
     } catch (e) {
-      if (!(e instanceof DeferredCode)) throw e;
+      if (!this.engine.isDeferred(e, COMPILE)) throw e;
       this.stale = true;
       return undefined;
     }
@@ -140,24 +187,23 @@ class Host {
     for (const [path, [data, kind]] of files) this.setFile(path, data, kind);
   }
 
-  /** Get the module with the rest of the code. */
-  fetchDeferred() {
-    if (!this.deferred) {
-      this.deferred = this.loadDeferred();
-      this.deferred.catch(() => (this.deferred = undefined));
-    }
-    return this.deferred;
-  }
-
-  async complete_(module) {
-    if (this.complete) return;
-    await this.engine.loadDeferred(module);
-    this.complete = true;
+  /** Add parts until there are at least as many. */
+  async load(count) {
+    const { parts } = this.engine;
+    const missing = PARTS.slice(parts, count).map((_, i) => this.parts.fetch(parts + i));
+    for (const part of await Promise.all(missing)) await this.engine.addPart(part);
   }
 
   configure({ inputs = {}, html = false }) {
     const flat = Object.entries(inputs).flat().join('\0');
     this.engine.wasm.configure(...this.engine.pass(flat), html);
+  }
+
+  /** Change a file, also for instances that replace this one. */
+  changeFile(path, data, kind) {
+    this.attempt(() => this.setFile(path, data, kind));
+    if (kind === 2) this.shared.files.delete(path);
+    else this.shared.files.set(path, [data, kind]);
   }
 
   setFile(path, data, kind) {
@@ -169,13 +215,13 @@ class Host {
 export class Typst {
   #options;
   #main;
-  #pdf;
   /** The state that all instances share. */
   #shared = { config: undefined, fonts: [], files: new Map(), manifest: undefined };
   #loads = new Map();
   #queue = Promise.resolve();
   #sources = new Map();
-  #generation = 0;
+  /** The document that can be rendered. */
+  #current;
 
   /**
    * Load the compiler.
@@ -213,7 +259,7 @@ export class Typst {
     else if (!(wasm instanceof WebAssembly.Module)) wasm = await WebAssembly.compile(wasm);
     const { inputs, html } = options;
     if (inputs || html) self.#shared.config = { inputs, html };
-    self.#main = await new Host(self.#shared, wasm, () => loadModule('deferred.wasm')).start();
+    self.#main = await new Host(self.#shared, wasm, new Parts(loadModule)).start();
     return self;
   }
 
@@ -224,15 +270,18 @@ export class Typst {
       get engine() {
         return self.#main.engine;
       },
-      get pdfEngine() {
-        return self.#pdf.engine;
-      },
       setFonts(manifest) {
         self.#shared.manifest = manifest;
         self.#main.attempt(() => self.#main.engine.wasm.set_fonts(...self.#main.engine.pass(manifest)));
       },
       run: (input, date, f) => self.#exclusive(() => self.#run(self.#main, input, date, f)),
-      runPdf: (input, date, f) => self.#exclusive(async () => self.#run(await self.#pdfHost(), input, date, f)),
+      runPdf: (input, date, prepare, options) =>
+        self.#exclusive(async () => {
+          const report = await self.#run(self.#main, input, date, ({ json, wasm }) => json(wasm.compile()));
+          self.#main.document = { report };
+          prepare(self.#main.engine);
+          return self.#exportCurrent(self.#main, options);
+        }),
     };
   }
 
@@ -242,7 +291,7 @@ export class Typst {
    */
   async ready() {
     await this.#exclusive(async () => {
-      if (!this.#main.complete) await this.#main.complete_(await this.#main.fetchDeferred());
+      await this.#main.load(COMPILE);
       if (this.#main.stale) await this.#main.start();
     });
   }
@@ -250,40 +299,28 @@ export class Typst {
   /** Set `sys.inputs` and enable the experimental HTML feature. */
   configure({ inputs = {}, html = false } = {}) {
     this.#shared.config = { inputs, html };
-    for (const host of this.#hosts()) host.attempt(() => host.configure(this.#shared.config));
+    this.#main.attempt(() => this.#main.configure(this.#shared.config));
   }
 
   /** Add or change a file. */
   setFile(path, data) {
     path = absolute(path);
-    this.#setFile(path, toBytes(data), 1);
+    this.#main.changeFile(path, toBytes(data), 1);
     if (typeof data === 'string' && /\.typ$/.test(path)) this.#sources.set(path, data);
   }
 
   /** Forget a file. */
   removeFile(path) {
     this.#sources.delete(absolute(path));
-    this.#setFile(absolute(path), new Uint8Array(), 2);
-  }
-
-  #hosts() {
-    return this.#pdf?.engine ? [this.#main, this.#pdf] : [this.#main];
-  }
-
-  #setFile(path, data, kind) {
-    for (const host of this.#hosts()) host.attempt(() => host.setFile(path, data, kind));
-    if (kind === 2) this.#shared.files.delete(path);
-    else this.#shared.files.set(path, [data, kind]);
+    this.#main.changeFile(absolute(path), new Uint8Array(), 2);
   }
 
   /** Add a font file (OTF, TTF or a collection). Returns how many fonts it has. */
   addFont(data) {
     data = toBytes(data);
-    const counts = this.#hosts().map((host) =>
-      host.attempt(() => host.engine.wasm.add_font(...host.engine.pass(data))),
-    );
-    // If this isn't known yet, get it from the header.
-    const count = counts[0] ?? countFonts(data);
+    const { engine } = this.#main;
+    // If the engine can't tell yet, get it from the header.
+    const count = this.#main.attempt(() => engine.wasm.add_font(...engine.pass(data))) ?? countFonts(data);
     if (count) this.#shared.fonts.push(data);
     return count;
   }
@@ -301,7 +338,7 @@ export class Typst {
     return this.#exclusive(async () => {
       const host = this.#main;
       // Let the background load finish if compilations directly follow another.
-      if (!host.complete && host.deferred) await new Promise((resolve) => setTimeout(resolve));
+      if (!host.complete && host.parts.requested) await new Promise((resolve) => setTimeout(resolve));
       const defaults = { pretty: false, compact: false, gap: 0, ...this.#options.svg };
       const render = ({ wasm, read }, page, { pretty, compact, gap }) =>
         read(wasm.svg(page ?? -1, pretty, compact, gap));
@@ -313,18 +350,20 @@ export class Typst {
         early = host.complete || report.missing ? undefined : report.pages.map((_, i) => render(engine, i, defaults));
         return report;
       });
-      const generation = ++this.#generation;
+      // The files and settings may change until the PDF is requested.
+      const shared = { ...this.#shared, files: new Map(this.#shared.files), fonts: [...this.#shared.fonts] };
+      const document = { input: typeof input === 'string' ? { main: '/main.typ' } : input, date, shared, report };
+      this.#current = host.document = document;
       const svg = (page, options) => {
-        if (generation !== this.#generation) throw new Error('the document was replaced by a newer compilation');
+        if (document !== this.#current) throw new Error('the document was replaced by a newer compilation');
         if (!report.pages.length) throw new Error('there is no document');
         if (page >= report.pages.length) throw new RangeError(`there is no page ${page}`);
         options = { ...defaults, ...options };
         const same = options.pretty === defaults.pretty && options.compact === defaults.compact;
         if (early && page !== undefined && same) return early[page];
+        if (document !== host.document) throw new Error('the document was replaced by a newer compilation');
         return render(host.engine, page, options);
       };
-      // The document may change until the PDF is requested.
-      const files = new Map(this.#shared.files);
       this.#loadRest();
       return {
         ok: report.pages.length > 0,
@@ -332,8 +371,8 @@ export class Typst {
         pages: report.pages.map(([width, height], i) => ({ width, height, svg: (o) => svg(i, o) })),
         /** All pages in one SVG. */
         svg: (options) => svg(undefined, options),
-        /** Export as PDF, with another module that is loaded for this. */
-        pdf: (options) => this.#exportPdf(input, date, files, options),
+        /** Export as PDF, with more code that is loaded for this. */
+        pdf: (options) => this.#exportPdf(document, options),
       };
     });
   }
@@ -342,55 +381,68 @@ export class Typst {
   compileHtml(input, { date = new Date(), pretty = false } = {}) {
     return this.#exclusive(async () => {
       const report = await this.#run(this.#main, input, date, ({ json, wasm }) => json(wasm.compile_html(pretty)));
-      this.#generation++;
+      this.#current = undefined;
       this.#loadRest();
       return { ok: report.html !== undefined, ...report };
     });
   }
 
-  #exportPdf(input, date, files, { standards = [], tagged = true } = {}) {
+  #exportPdf(document, options) {
     return this.#exclusive(async () => {
-      const host = await this.#pdfHost();
-      // Restore the files as they were when the document was compiled.
-      const { files: current } = this.#shared;
-      const differ = [...new Set([...files.keys(), ...current.keys()])].filter((p) => files.get(p)?.[0] !== current.get(p)?.[0]);
-      const apply = (map) => {
-        for (const path of differ) host.attempt(() => host.setFile(path, ...(map.get(path) ?? [new Uint8Array(), 2])));
-      };
-      apply(files);
-      try {
-        const source = typeof input === 'string' ? { main: '/main.typ' } : input;
-        let data;
-        const report = await this.#run(host, source, date, ({ wasm, pass, json, read, readBytes }) => {
-          const report = json(wasm.compile());
-          if (report.missing || !report.pages.length) return report;
-          const result = json(wasm.pdf(...pass([].concat(standards).join(',')), tagged));
-          if (!result.missing && !result.diagnostics.length) data = readBytes(wasm.pdf_data());
-          return result;
-        });
-        if (data) return data;
-        const messages = report.diagnostics.filter((d) => d.severity === 'error');
-        throw Object.assign(new Error(messages.map((d) => d.message).join('\n')), { diagnostics: messages });
-      } finally {
-        apply(this.#shared.files);
+      const host = this.#main;
+      let result;
+      // This is just an export if the compiler still has the document. Otherwise,
+      // it is compiled again, elsewhere because the current one is still in use.
+      if (host.document === document && !host.stale) result = await this.#exportCurrent(host, options);
+      if (!result) {
+        const other = await new Host(document.shared, host.module, host.parts).start();
+        await other.load(EXPORT - 1);
+        result = await this.#run(other, document.input, document.date, (engine) => {
+          const report = engine.json(engine.wasm.compile());
+          return report.missing || !report.pages.length ? { report, missing: report.missing } : writePdf(engine, options);
+        }, EXPORT);
       }
+      if (result.data) return result.data;
+      const messages = result.report.diagnostics.filter((d) => d.severity === 'error');
+      throw Object.assign(new Error(messages.map((d) => d.message).join('\n')), { diagnostics: messages });
     });
   }
 
-  async #pdfHost() {
-    if (!this.#pdf) {
-      const host = new Host(this.#shared, await this.#options.loadModule('pdf.wasm'));
-      this.#pdf = await host.start();
+  /** Export the document that the host has. */
+  async #exportCurrent(host, options) {
+    const { engine, document } = host;
+    if (!document.report.pages.length) return document;
+    await host.load(EXPORT - 1);
+    for (let attempt = 0; ; attempt++) {
+      // Rendering is possible all the time, so failing must not affect that.
+      const restore = engine.save();
+      let result;
+      try {
+        result = writePdf(engine, options);
+      } catch (e) {
+        if (!restore) {
+          host.stale = true;
+          host.document = undefined;
+          return undefined;
+        }
+        restore();
+        if (!engine.isDeferred(e, EXPORT)) throw crash(e);
+        await host.load(EXPORT);
+        continue;
+      }
+      const { missing } = result;
+      if (!missing) return result;
+      if (attempt > EXPORT) return undefined;
+      await Promise.all(missing.map((name) => this.#load(host, name)));
     }
-    return this.#pdf;
   }
 
   /** Load the rest of the code in the background. */
   #loadRest() {
     const host = this.#main;
     if (host.complete || this.#options.background === false) return;
-    host.fetchDeferred().then(
-      (module) => this.#exclusive(() => host.complete_(module)).then(() => this.#loads.clear()),
+    host.parts.fetch(0).then(
+      () => this.#exclusive(() => host.load(COMPILE)).then(() => this.#loads.clear()),
       () => {}, // It is requested again when it is needed.
     );
   }
@@ -402,11 +454,12 @@ export class Typst {
     return result;
   }
 
-  async #run(host, input, date, compile) {
+  /** Compile, and load what is needed for it. `needed` is how many parts that can be. */
+  async #run(host, input, date, compile, needed = COMPILE) {
     let main = '/main.typ';
     if (typeof input === 'string') this.setFile(main, input);
     else main = absolute(input.main);
-    if (this.#options.predict !== false) {
+    if (this.#options.predict !== false && host === this.#main) {
       for (const [path, source] of this.#sources) {
         // Ignore failures, they are reported if it is really needed.
         await Promise.all(predictResources(source).map((name) => this.#load(host, name).catch(() => {})));
@@ -415,9 +468,10 @@ export class Typst {
     }
     for (;;) {
       if (host.stale) {
-        await host.fetchDeferred();
+        await host.parts.fetch(0);
         await host.start();
       }
+      host.document = undefined;
       const { wasm, pass } = host.engine;
       if (!wasm.set_main(...pass(main))) throw new Error(`invalid path: ${main}`);
       if (date) wasm.set_time(Math.floor(date.getTime() / 1000), -date.getTimezoneOffset());
@@ -426,10 +480,11 @@ export class Typst {
         report = compile(host.engine);
       } catch (e) {
         // The instance is in an undefined state, so replace it.
-        if (e instanceof DeferredCode) await host.fetchDeferred();
+        const deferred = host.engine.isDeferred(e, needed);
+        if (deferred) await host.parts.fetch(host.engine.parts);
         await host.start();
-        if (e instanceof DeferredCode) continue;
-        throw e instanceof WebAssembly.RuntimeError ? new Error(`the compiler crashed: ${e.message}`, { cause: e }) : e;
+        if (deferred) continue;
+        throw crash(e);
       }
       if (!report.missing) return report;
       await Promise.all(report.missing.map((name) => this.#load(host, name)));
@@ -442,18 +497,18 @@ export class Typst {
     if (name.startsWith('file/')) {
       const path = name.slice(4);
       const data = await readFile?.(path);
-      if (data == null) return this.#setFile(path, new Uint8Array(), 0);
-      if (data.directory) return this.#setFile(path, new Uint8Array(), 3);
-      return this.#setFile(path, toBytes(data), 1);
+      if (data == null) return host.changeFile(path, new Uint8Array(), 0);
+      if (data.directory) return host.changeFile(path, new Uint8Array(), 3);
+      return host.changeFile(path, toBytes(data), 1);
     }
     if (name.startsWith('package/')) {
       const spec = name.slice(8);
       let data = await loadPackage(spec);
-      if (data == null) return this.#setFile(`${spec}/typst.toml`, new Uint8Array(), 0);
+      if (data == null) return host.changeFile(`${spec}/typst.toml`, new Uint8Array(), 0);
       if (!(data instanceof Response)) data = new Response(data);
       const stream = data.body.pipeThrough(new DecompressionStream('gzip'));
       for (const [path, body] of untar(new Uint8Array(await new Response(stream).arrayBuffer()))) {
-        this.#setFile(`${spec}/${path}`, body, 1);
+        host.changeFile(`${spec}/${path}`, body, 1);
       }
       return;
     }
