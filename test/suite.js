@@ -142,29 +142,31 @@ export async function runIsolated(tests, env) {
       background: false,
       svg: { pretty: true, gap: 1 },
     });
-    typst[Symbol.for('tinytypst.engine')].setFonts(env.fonts);
-    for (const [path, data] of env.packageFiles) typst.setFile(path, data);
     return typst;
   };
   const complete = await load(false);
   await complete.ready();
   const failures = [];
-  const counts = { tests: 0, passed: 0, svg: 0, pdf: 0 };
+  const counts = { tests: 0, passed: 0, svg: 0, pdf: 0, alone: 0 };
   const date = new Date(43200e3);
   for (const test of tests) {
     if (!test.compile.Paged) continue;
     counts.tests++;
-    const run = async (typst) => {
+    const run = async (typst, isolated) => {
+      // Setting up more than this, like the fonts of the test suite, would already
+      // load the rest of the compiler, and then this wouldn't test anything.
+      if (test.text.includes('@test/')) for (const [path, data] of env.packageFiles) typst.setFile(path, data);
       typst.setFile(test.path, test.text);
       const doc = await typst.compile({ main: test.path }, { date });
       const svg = doc.ok ? doc.svg() : undefined;
+      if (isolated && typst[Symbol.for('tinytypst.engine')].engine.parts === 0) counts.alone++;
       const pdf = doc.ok && (await doc.pdf({ standards: test.pdfStandards }).catch((e) => new TextEncoder().encode(e.message)));
       const after = doc.ok ? doc.svg() : undefined;
       typst.removeFile(test.path);
       return { diagnostics: JSON.stringify(doc.diagnostics), svg, after, pdf };
     };
     try {
-      const [want, got] = [await run(complete), await run(await load(true))];
+      const [want, got] = [await run(complete, false), await run(await load(true), true)];
       const problems = ['diagnostics', 'svg', 'after'].filter((key) => got[key] !== want[key]);
       if (got.svg !== got.after) problems.push('exporting changed the document');
       if (want.pdf && (want.pdf.length !== got.pdf.length || want.pdf.some((v, i) => v !== got.pdf[i]))) problems.push('pdf');

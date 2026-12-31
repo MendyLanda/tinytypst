@@ -72,6 +72,26 @@
     check(doc.ok, JSON.stringify(doc.diagnostics));
   });
 
+  // This is where memory use is highest.
+  await step('PDF export of 216 pages, twice', async () => {
+    const typst = await Typst.load({ svg: { compact: true } });
+    const doc = await typst.compile(await (await fetch('/bench/docs/book.typ')).text());
+    const before = doc.pages[100].svg();
+    const times = [];
+    let size;
+    for (let i = 0; i < 2; i++) {
+      const start = performance.now();
+      const pdf = await doc.pdf();
+      check(String.fromCharCode(...pdf.subarray(0, 5)) === '%PDF-', 'not a PDF');
+      check(!size || size === pdf.length, 'the second PDF is different');
+      size = pdf.length;
+      times.push((performance.now() - start).toFixed(0));
+    }
+    check(doc.pages[100].svg() === before, 'exporting changed the document');
+    const { memory } = typst[Symbol.for('tinytypst.engine')].engine.wasm;
+    return `${times.join(' and ')} ms, ${(size / 1e6).toFixed(1)} MB PDF, ${(memory.buffer.byteLength / 1e6).toFixed(0)} MB of memory`;
+  });
+
   await step('package from the registry', async () => {
     const typst = await Typst.load();
     const doc = await typst.compile('#import "@preview/example:0.1.0": *\nLoaded');

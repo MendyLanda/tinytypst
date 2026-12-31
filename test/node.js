@@ -44,12 +44,12 @@ if (isMainThread) {
   if (isolated) {
     const loaded = {};
     for (const r of results) for (const k in r.loaded) loaded[k] = (loaded[k] ?? 0) + r.loaded[k];
-    console.log(`${total.passed}/${total.tests} passed; compared ${total.svg} SVGs and PDFs; needed ${JSON.stringify(loaded)}`);
+    console.log(`${total.passed}/${total.tests} passed; compared ${total.svg} SVGs and PDFs; ${total.alone} were compiled and rendered with just the main module; needed ${JSON.stringify(loaded)}`);
   } else console.log(
     `${total.passed}/${total.tests} passed; checked ${total.svg} SVG hashes, ${total.html} HTML hashes, ${total.pdf} PDF hashes, ` +
       `${total.diagnostics} diagnostics in ${((performance.now() - start) / 1000).toFixed(1)}s`,
   );
-  process.exitCode = total.passed === total.tests ? 0 : 1;
+  process.exitCode = total.passed === total.tests && !(isolated && !args.length && total.alone < 100) ? 0 : 1;
 } else {
   const read = (...p) => new Uint8Array(fs.readFileSync(path.join(...p)));
   // Only the engine can be from elsewhere.

@@ -386,3 +386,18 @@ test('failed documents report their errors when exporting', async () => {
   const doc = await typst.compile('#undefined-thing');
   await assert.rejects(doc.pdf(), (e) => /unknown variable/.test(e.message) && e.diagnostics.length === 1);
 });
+
+test('everyday features need just the main module', async () => {
+  const { features, files } = await import('../bench/profile/features.js');
+  const root = path.resolve(import.meta.dirname, '..');
+  const wasm = await WebAssembly.compile(fs.readFileSync(path.join(root, 'dist/tinytypst.wasm')));
+  for (const [name, source] of Object.entries(features)) {
+    const typst = await Typst.load({ wasm, background: false, loadModule: (module) => assert.fail(`${name} needs ${module}`) });
+    for (const [file, data] of Object.entries(files)) typst.setFile(file, data);
+    typst.setFile('i.png', fs.readFileSync(path.join(root, 'bench/profile/pdf/icon.png')));
+    typst.setFile('p.jpg', fs.readFileSync(path.join(root, 'bench/profile/pdf/photo.jpg')));
+    const doc = await typst.compile(source);
+    assert.equal(doc.ok, name !== 'error', name);
+    if (doc.ok) doc.pages[0].svg();
+  }
+});
