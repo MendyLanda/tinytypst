@@ -20,6 +20,9 @@ await Promise.all(
       if (process.argv[2]) await page.screenshot({ path: path.join(process.argv[2], `demo-${name}.png`) });
       await page.fill('#source', '#set page(width: 5cm, height: 3cm)\nFirst #pagebreak() Second');
       await page.waitForFunction(() => document.querySelectorAll('#pages svg').length === 2);
+      const [download] = await Promise.all([page.waitForEvent('download'), page.click('#pdf')]);
+      const pdf = await (await import('node:fs/promises')).readFile(await download.path(), 'latin1');
+      if (!pdf.startsWith('%PDF-')) problems.push('export did not produce a PDF');
       await page.fill('#source', 'Broken #nope');
       await page.waitForSelector('#pages pre');
       const message = await page.textContent('#pages pre');

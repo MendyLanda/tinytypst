@@ -12,7 +12,7 @@
   pre { color: #c33; white-space: pre-wrap; margin: 0 0 16px; }
   @media (max-width: 700px) { body { grid-template: auto 1fr 1fr / 1fr; } textarea { border-right: 0; } }
 </style>
-<header><b>tinytypst</b> <span id="status">loading…</span></header>
+<header><b>tinytypst</b> <span id="status">loading…</span> <button id="pdf">Export PDF</button></header>
 <textarea id="source" spellcheck="false" aria-label="Typst source">
 #set page(width: 14cm, height: auto)
 #set par(justify: true)
@@ -58,7 +58,14 @@ const doc = await typst.compile('= Hello');
     } while (dirty);
     running = false;
   }
-  const loaded = await call({ type: 'load' });
+  document.querySelector('#pdf').addEventListener('click', async () => {
+    const { result, error } = await call({ type: 'pdf' });
+    if (error) return void (status.textContent = error);
+    const link = Object.assign(document.createElement('a'), { download: 'document.pdf', href: URL.createObjectURL(new Blob([result], { type: 'application/pdf' })) });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+  const loaded = await call({ type: 'load', options: { svg: { compact: true } } });
   if (loaded.error) status.textContent = loaded.error;
   else (source.addEventListener('input', update), update());
 </script>
