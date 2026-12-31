@@ -3,7 +3,13 @@ import { LANGUAGES } from './languages.js';
 
 /** Loads assets that ship with this package. Uses `fetch`, or `fs` in Node. */
 async function loadAsset(base, name) {
-  const url = new URL(name, base);
+  let url;
+  try {
+    // Without a bundler or on some servers, the URL of this file isn't known.
+    url = new URL(name, base());
+  } catch (cause) {
+    throw new Error(`can't load ${name} because its URL is unknown: use the \`assets\` option, or provide it with \`loadModule\` or \`loadResource\``, { cause });
+  }
   if (url.protocol === 'file:') {
     const fs = await import(/* @vite-ignore */ 'node:fs/promises');
     return new Response(await fs.readFile(url));
@@ -245,11 +251,14 @@ export class Typst {
    *   then loaded together with the compiler, which is faster.
    * - `predict`: Set to `false` to only load what is known to be needed.
    * - `svg`: Default options for rendering, for example `{ compact: true }`.
+   * - `lowMemory`: For servers. Drop what was cached after each compilation and
+   *   export, and export without a copy of the memory.
    * - `inputs`, `html`: See `configure`.
    */
   static async load(options = {}) {
     const self = new Typst();
-    const base = new URL(options.assets ?? './', import.meta.url);
+    // Only needed if something isn't provided by the caller.
+    const base = () => new URL(options.assets ?? './', import.meta.url);
     self.#options = {
       loadResource: async (name) => new Uint8Array(await (await loadAsset(base, `packs/${name}`)).arrayBuffer()),
       loadPackage: async (spec) => {
@@ -267,7 +276,7 @@ export class Typst {
     if (options.document) for (const name of predictResources(options.document)) self.#fetch(name).catch(() => {});
     let { wasm } = options;
     if (wasm === undefined) wasm = await loadModule('tinytypst.wasm');
-    else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(import.meta.url, wasm));
+    else if (typeof wasm === 'string' || wasm instanceof URL) wasm = await compileModule(await loadAsset(() => import.meta.url, wasm));
     else if (wasm instanceof Response) wasm = await compileModule(wasm);
     else if (!(wasm instanceof WebAssembly.Module)) wasm = await WebAssembly.compile(wasm);
     const { inputs, html } = options;
@@ -300,11 +309,12 @@ export class Typst {
 
   /**
    * Wait until all code is there. Rarely used parts are loaded after the first
-   * compilation, or when they are needed. Call this before going offline.
+   * compilation, or when they are needed. Call this before going offline. With
+   * `pdf`, this includes the code for exporting PDFs.
    */
-  async ready() {
+  async ready({ pdf = false } = {}) {
     await this.#exclusive(async () => {
-      await this.#main.load(COMPILE);
+      await this.#main.load(pdf ? EXPORT : COMPILE);
       if (this.#main.stale) await this.#main.start();
     });
   }
@@ -407,6 +417,7 @@ export class Typst {
       // This is just an export if the compiler still has the document. Otherwise,
       // it is compiled again, elsewhere because the current one is still in use.
       if (host.document === document && !host.stale) result = await this.#exportCurrent(host, options);
+      this.#forget(host);
       if (!result) {
         const other = await new Host(document.shared, host.module, host.parts).start();
         await other.load(EXPORT - 1);
@@ -425,10 +436,12 @@ export class Typst {
   async #exportCurrent(host, options) {
     const { engine, document } = host;
     if (!document.report.pages.length) return document;
-    await host.load(EXPORT - 1);
+    // If all code is there, going back is only necessary after a crash.
+    const { lowMemory } = this.#options;
+    await host.load(lowMemory ? EXPORT : EXPORT - 1);
     for (let attempt = 0; ; attempt++) {
       // Rendering is possible all the time, so failing must not affect that.
-      const restore = engine.save();
+      const restore = lowMemory ? undefined : engine.save();
       let result;
       try {
         result = writePdf(engine, options);
@@ -436,6 +449,7 @@ export class Typst {
         if (!restore) {
           host.stale = true;
           host.document = undefined;
+          if (lowMemory) throw crash(e);
           return undefined;
         }
         restore();
@@ -448,6 +462,11 @@ export class Typst {
       if (attempt > EXPORT) return undefined;
       await Promise.all(missing.map((name) => this.#load(host, name)));
     }
+  }
+
+  /** Memory of WebAssembly never shrinks, so what counts is to not need more. */
+  #forget(host) {
+    if (this.#options.lowMemory && !host.stale) host.engine.wasm.forget(0);
   }
 
   /** Load the rest of the code in the background. */
@@ -501,7 +520,10 @@ export class Typst {
         if (deferred) continue;
         throw crash(e);
       }
-      if (!report.missing) return report;
+      if (!report.missing) {
+        this.#forget(host);
+        return report;
+      }
       await Promise.all(report.missing.map((name) => this.#load(host, name)));
     }
   }

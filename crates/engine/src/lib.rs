@@ -493,6 +493,13 @@ fn evict() {
     });
 }
 
+/// Remove memoized results that are at least that many compilations old, so with
+/// 0 all of them. The compiled document stays.
+#[unsafe(no_mangle)]
+extern "C" fn forget(age: usize) {
+    comemo::evict(age);
+}
+
 fn split<T>(output: SourceResult<T>) -> (Option<T>, Vec<SourceDiagnostic>) {
     match output {
         Ok(output) => (Some(output), vec![]),

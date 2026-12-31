@@ -55,6 +55,68 @@ JavaScript elsewhere, copy `dist/` to your public files and pass its URL, like
 responsive; `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
 for an editor with live preview.
 
+## Cloudflare Workers
+
+Workers can't compile WebAssembly while running, so import the modules, and add your
+own fonts. This is a complete Worker that makes a PDF/A:
+
+```js
+import engine from 'tinytypst/dist/tinytypst.wasm';
+import deferred from 'tinytypst/dist/deferred.wasm';
+import pdf from 'tinytypst/dist/pdf.wasm';
+import pdfRare from 'tinytypst/dist/pdf-rare.wasm';
+import regular from './NotoSans-Regular.bin'; // A renamed .ttf, imported as an ArrayBuffer
+import bold from './NotoSans-Bold.bin';
+import { Typst } from 'tinytypst';
+
+const modules = { 'deferred.wasm': deferred, 'pdf.wasm': pdf, 'pdf-rare.wasm': pdfRare };
+const typst = await Typst.load({ wasm: engine, loadModule: (name) => modules[name], lowMemory: true });
+for (const font of [regular, bold]) typst.addFont(font);
+await typst.ready({ pdf: true });
+
+// As a string in a string, data can't be mistaken for code.
+const template = (data) => `
+#let data = json(bytes(${JSON.stringify(JSON.stringify(data))}))
+#set document(title: "Invoice", date: datetime.today())
+#set text(font: "Noto Sans", fallback: false)
+= Invoice for #data.customer
+Total: *#data.total*`;
+
+export default {
+  async fetch(request) {
+    const { searchParams } = new URL(request.url);
+    const customer = (searchParams.get('customer') ?? 'Example Ltd').slice(0, 100);
+    const doc = await typst.compile(template({ customer, total: '120.00 €' }));
+    if (!doc.ok) return Response.json(doc.diagnostics, { status: 500 });
+    try {
+      const file = await doc.pdf({ standards: 'a-2b' });
+      return new Response(file, { headers: { 'content-type': 'application/pdf' } });
+    } catch (error) {
+      // For example, a character that the fonts don't have
+      return Response.json(error.diagnostics ?? error.message, { status: 422 });
+    }
+  },
+};
+```
+
+- **`lowMemory: true`** is for servers, where each document is a different one. It drops
+  what was cached after each document, and exports without copying the memory. With a
+  different invoice of 72 rows each time, the compiler then needs at most 10 MB instead
+  of 123 MB (`bench/server.js`), of the 128 MB that a Worker has, and is faster.
+  Leave it off for live editing, which the cache makes fast.
+- **`fallback: false`** in the document matters. Without it, a character that your fonts
+  don't have makes the compiler ask for one of the default fonts, which aren't there.
+  With it, you get an error for PDF/A, and an empty box otherwise.
+- **Loading everything before the first request**, as above, means that requests never
+  wait for each other's loading. Call `compile` and `pdf` directly after another: if
+  another document is compiled in between, exporting has to compile again.
+- **Files are shared by all requests.** Use `setFile` for what is always the same, like a
+  logo. Put the data of a request in the source, as above, so that requests at the same
+  time can't get each other's.
+- PDF images need `pdfimage.wasm` and sorted bibliographies `collate.wasm`, which
+  `loadModule` gets asked for in the same way. Other resources, like syntax highlighting
+  and hyphenation, come from `packs/`, which `loadResource` can provide.
+
 ## Coming from typst.ts
 
 | typst.ts | tinytypst |
@@ -141,7 +203,7 @@ Calling code that isn't there yet is a trap. When compiling, the instance is the
 replaced by a new one that has the code, with the same files and settings. Exporting
 starts with a copy of the memory, so that the instance can go back to that, and
 continue with the document it has. The copy temporarily takes as much memory as the
-compiler does. If a document was replaced by a newer one, exporting it compiles it
+compiler does. With `lowMemory`, all code is loaded before exporting instead. If a document was replaced by a newer one, exporting it compiles it
 again in another instance.
 
 In partial fonts, unused outlines are zeros and everything else is unchanged, so
@@ -164,6 +226,7 @@ node --test test/api.test.js     # Public interface
 node test/demo.js                # The demo in all browsers
 node test/compact.js             # Compact SVGs look the same, in all browsers
 node test/device.js              # Serves a page that tests and measures on a phone
+node bench/server.js '{"lowMemory":true}'  # Memory with a different document each time
 ```
 
 Not covered, because this package doesn't have it: PNG export and the output of
@@ -192,7 +255,8 @@ scripts/build.sh    # Release build into dist/ (--suite: for the test suite)
 
 After changing something in `vendor/`, run `scripts/patches.sh`. To update
 Typst, change the versions in `scripts/setup.sh` and fix patches that no longer
-apply. Then run `node scripts/licenses.js <checkout of typst/hypher>` to update
+apply. The version of this package is that of Typst, with the last number times 100
+plus a count of our own releases: 0.15.101 has Typst 0.15.1. Then run `node scripts/licenses.js <checkout of typst/hypher>` to update
 `THIRD-PARTY.txt`. Always test the release build as well: compiler flags have broken
 compatibility before.
 
