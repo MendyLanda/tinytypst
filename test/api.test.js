@@ -401,3 +401,48 @@ test('everyday features need just the main module', async () => {
     if (doc.ok) doc.pages[0].svg();
   }
 });
+
+test('loads what the first document needs together with the compiler', async () => {
+  const packs = path.resolve(import.meta.dirname, '../dist/packs');
+  const events = [];
+  const source = '= Title\n$x^2$ #lorem(5)';
+  const typst = await Typst.load({
+    document: source,
+    loadModule: async (name) => {
+      events.push(name);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return WebAssembly.compile(fs.readFileSync(path.resolve(packs, '..', name)));
+    },
+    loadResource: (name) => (events.push(name), fs.readFileSync(path.join(packs, name))),
+  });
+  const before = [...events];
+  assert.ok(before.includes('font/NewCMMath-Book.core.otf') && before.includes('lorem'), before.join());
+  const doc = await typst.compile(source);
+  assert.equal(doc.ok, true);
+  assert.deepEqual(events.filter((e) => !e.endsWith('.wasm')), before.filter((e) => !e.endsWith('.wasm')));
+  // A wrong guess or a failure doesn't matter as long as it isn't needed.
+  const other = await Typst.load({ document: '$x$', loadResource: (name) => {
+    if (name.includes('Math')) throw new Error('offline');
+    return fs.readFileSync(path.join(packs, name));
+  } });
+  assert.equal((await other.compile('Text')).ok, true);
+  await assert.rejects(other.compile('$x$'), /offline/);
+});
+
+test('math fonts have a middle version', async () => {
+  const packs = path.resolve(import.meta.dirname, '../dist/packs');
+  const load = async (source, predict) => {
+    const names = [];
+    const typst = await Typst.load({ predict, loadResource: (name) => (names.push(name), fs.readFileSync(path.join(packs, name))) });
+    const doc = await typst.compile(source);
+    assert.equal(doc.ok, true);
+    return { svg: doc.svg(), fonts: names.filter((n) => n.includes('Math')).map((n) => n.replace('font/NewCMMath-Book.', '')) };
+  };
+  assert.deepEqual((await load('$x + integral_0^1 sqrt(y)$', false)).fonts, ['core.otf']);
+  const [step, guess] = [await load('$cal(F) + x$', false), await load('$cal(F) + x$', true)];
+  assert.deepEqual(step.fonts, ['core.otf', 'more.otf']);
+  assert.deepEqual(guess.fonts, ['more.otf']);
+  const complete = await load('$cal(F) + x$ $frak(g)$', false);
+  assert.deepEqual(complete.fonts, ['core.otf', 'more.otf', 'otf']);
+  assert.equal(step.svg, guess.svg);
+});
