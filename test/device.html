@@ -1,0 +1,114 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tinytypst device test</title>
+<style>
+  body { font: 13px/1.45 ui-monospace, monospace; margin: 12px; }
+  li { margin: 4px 0; overflow-wrap: anywhere; }
+  .bad { color: #c00; }
+</style>
+<h1 id="state">Running…</h1>
+<ol id="log"></ol>
+<script type="module">
+  import { Typst } from '../dist/index.js';
+
+  const device = `${/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'other'} ${/(Version|Chrome)\/[\d.]+/.exec(navigator.userAgent)?.[0]}`;
+  let failed = false;
+  async function log(text, ok = true) {
+    failed ||= !ok;
+    const item = document.createElement('li');
+    item.textContent = text;
+    if (!ok) item.className = 'bad';
+    document.querySelector('#log').append(item);
+    await fetch('/report', { method: 'POST', body: JSON.stringify({ device, text: (ok ? '' : 'FAILED ') + text }) });
+  }
+  async function step(name, f) {
+    const start = performance.now();
+    try {
+      await log(`${name}: ${(await f()) ?? 'ok'} (${(performance.now() - start).toFixed(0)} ms)`);
+    } catch (e) {
+      await log(`${name}: ${e.stack ?? e}`.slice(0, 900), false);
+    }
+  }
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const run = (url, message) =>
+    new Promise((resolve, reject) => {
+      const worker = new Worker(url, { type: 'module' });
+      worker.onmessage = (e) => (resolve(e.data), worker.terminate());
+      worker.onerror = (e) => (reject(new Error(e.message || 'the worker failed')), worker.terminate());
+      worker.postMessage(message);
+    });
+
+  await log(navigator.userAgent);
+  const { tests, packageFiles, baseline } = await (await fetch('/data')).json();
+
+  // On the main thread, where browsers have stricter limits.
+  await step('main thread', async () => {
+    const typst = await Typst.load();
+    const doc = await typst.compile('= Hello\n$sum_(i=0)^n x_i$ `code` #footnote[Note]');
+    check(doc.ok, JSON.stringify(doc.diagnostics));
+    const holder = document.createElement('div');
+    holder.innerHTML = doc.pages[0].svg({ compact: true });
+    document.body.append(holder);
+    holder.firstChild.style.cssText = 'width: 100%; height: auto; border: 1px solid #888';
+    const box = holder.querySelector('use').getBoundingClientRect();
+    check(box.width > 0 && box.height > 0, 'glyphs are not visible');
+    await typst.ready();
+    typst.setFile('b.bib', '@book{k, title={T}, author={Doe, J}, year=2020}');
+    const next = await typst.compile('@k #bibliography("b.bib", style: "apa")');
+    check(next.ok, JSON.stringify(next.diagnostics));
+    const pdf = await next.pdf();
+    check(String.fromCharCode(...pdf.subarray(0, 5)) === '%PDF-', 'not a PDF');
+    return `ok, exported a PDF with ${pdf.length} bytes`;
+  });
+
+  await step('plugin on the main thread', async () => {
+    const typst = await Typst.load();
+    const get = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+    typst.setFile('p.wasm', await get('/assets/plugins/hello.wasm'));
+    const doc = await typst.compile('#let p = plugin("p.wasm")\n#assert.eq(str(p.hello()), "Hello from wasm!!!")\n#str(p.hello())');
+    check(doc.ok, JSON.stringify(doc.diagnostics));
+  });
+
+  await step('package from the registry', async () => {
+    const typst = await Typst.load();
+    const doc = await typst.compile('#import "@preview/example:0.1.0": *\nLoaded');
+    check(doc.ok, JSON.stringify(doc.diagnostics));
+  });
+
+  await step('official test suite', async () => {
+    // Several smaller parts, so that memory is released in between.
+    const parts = 6;
+    const total = { passed: 0, tests: 0, svg: 0, html: 0, pdf: 0 };
+    const failures = [];
+    for (let i = 0; i < parts; i++) {
+      const result = await run('/test/worker.js', { tests: tests.filter((_, k) => k % parts === i), packageFiles });
+      for (const key in total) total[key] += result.counts[key];
+      failures.push(...result.failures);
+      document.querySelector('#state').textContent = `Running… ${total.passed}/${total.tests}`;
+    }
+    const summary = `${total.passed}/${total.tests} passed; ${total.svg} SVG, ${total.html} HTML, ${total.pdf} PDF hashes`;
+    check(!failures.length, `${summary} ${JSON.stringify(failures.slice(0, 5))}`);
+    return summary;
+  });
+
+  const fonts = ['LibertinusSerif-Regular.otf', 'LibertinusSerif-Bold.otf', 'LibertinusSerif-Italic.otf', 'NewCMMath-Regular.otf', 'NewCMMath-Book.otf', 'DejaVuSansMono.ttf'];
+  const median = (list) => list.sort((a, b) => a - b)[list.length >> 1].toFixed(0);
+  for (const doc of ['letter', 'paper', 'book']) {
+    for (const engine of baseline ? ['compact', 'typstts'] : ['compact']) {
+      await step(`bench ${doc} ${engine}`, async () => {
+        const results = [];
+        for (let i = 0; i < 3; i++) {
+          const result = await run('/bench/worker.js', { engine, doc, dist: '/dist', base: '/baseline/@myriaddreamin', fonts, edits: 3 });
+          check(!result.error, result.error);
+          results.push(result);
+        }
+        return ['init', 'cold', 'edit'].map((k) => `${k} ${median(results.map((r) => r[k]))}`).join(', ');
+      });
+    }
+  }
+  document.querySelector('#state').textContent = failed ? 'Failed' : 'All passed';
+  await log(failed ? 'done, with failures' : 'done, all passed');
+</script>

@@ -438,7 +438,7 @@ extern "C" fn compile() -> usize {
             write!(json, "{comma}[{},{}]", size.x.to_pt(), size.y.to_pt()).unwrap();
         }
         json.push_str("]}");
-        comemo::evict(10);
+        evict();
         give(json)
     })
 }
@@ -459,7 +459,7 @@ extern "C" fn compile_html(pretty: bool) -> usize {
             quote(&mut json, &html);
         }
         json.push('}');
-        comemo::evict(10);
+        evict();
         give(json)
     })
 }
@@ -477,6 +477,20 @@ extern "C" fn svg(page: usize, pretty: bool, compact: bool, gap: f64) -> usize {
         };
         give(svg)
     })
+}
+
+/// Remove memoized results that weren't used recently.
+///
+/// Results of earlier versions make undoing changes fast. But for a book, each
+/// version can take a hundred megabytes, which is too much for phones.
+fn evict() {
+    const MB: usize = 1 << 20;
+    comemo::evict(match ALLOCATOR.used() / MB {
+        0..96 => 10,
+        96..192 => 3,
+        // Only keep what this compilation used.
+        _ => 1,
+    });
 }
 
 fn split<T>(output: SourceResult<T>) -> (Option<T>, Vec<SourceDiagnostic>) {

@@ -14,10 +14,11 @@ const typstRepo = path.join(root, 'vendor/typst');
 
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
 
-export function serve(extra = {}) {
+export function serve(extra = {}, { port = 0, onRequest = () => false } = {}) {
   const mounts = { '/typst/': typstRepo, '/assets/': assets, ...extra, '/': root };
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (onRequest(req, res, url)) return;
     if (url === '/blank') return res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>test</title>');
     const mount = Object.keys(mounts).find((m) => `${url}/`.startsWith(m));
     const file = path.join(mounts[mount], url.slice(mount.length));
@@ -28,7 +29,7 @@ export function serve(extra = {}) {
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
     fs.createReadStream(file).pipe(res);
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }
 
 function walk(dir) {
@@ -37,18 +38,22 @@ function walk(dir) {
   );
 }
 
+export function listPackageFiles() {
+  const packages = path.join(typstRepo, 'tests/packages');
+  return walk(packages).map((f) => {
+    const [dir, ...rest] = path.relative(packages, f).split(path.sep);
+    const dash = dir.indexOf('-');
+    return [`@test/${dir.slice(0, dash)}:${dir.slice(dash + 1)}/${rest.join('/')}`, `/typst/tests/packages/${dir}/${rest.join('/')}`];
+  });
+}
+
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--jobs');
   const jobs = at < 0 ? 3 : +args.splice(at, 2)[1];
   const names = args.length ? args : ['chromium', 'firefox', 'webkit'];
   const tests = parseOracle(fs.readFileSync(path.join(root, 'build/oracle.jsonl'), 'utf8'));
-  const packages = path.join(typstRepo, 'tests/packages');
-  const packageFiles = walk(packages).map((f) => {
-    const [dir, ...rest] = path.relative(packages, f).split(path.sep);
-    const dash = dir.indexOf('-');
-    return [`@test/${dir.slice(0, dash)}:${dir.slice(dash + 1)}/${rest.join('/')}`, `/typst/tests/packages/${dir}/${rest.join('/')}`];
-  });
+  const packageFiles = listPackageFiles();
   const server = await serve();
   const origin = `http://127.0.0.1:${server.address().port}`;
   await Promise.all(

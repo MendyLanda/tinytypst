@@ -18,6 +18,8 @@ struct State {
     /// The unused part of the current chunk.
     next: *mut u8,
     left: usize,
+    /// The number of bytes in use.
+    used: usize,
 }
 
 // There is only one thread.
@@ -26,7 +28,14 @@ unsafe impl Sync for Allocator {}
 impl Allocator {
     pub const fn new() -> Self {
         let free = [null_mut(); MAX / STEP + 1];
-        Self(UnsafeCell::new(State { free, next: null_mut(), left: 0 }))
+        Self(UnsafeCell::new(State { free, next: null_mut(), left: 0, used: 0 }))
+    }
+}
+
+impl Allocator {
+    /// The number of bytes in use.
+    pub fn used(&self) -> usize {
+        unsafe { (*self.0.get()).used }
     }
 }
 
@@ -39,8 +48,9 @@ unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         unsafe {
-            let Some(class) = class(layout) else { return System.alloc(layout) };
             let state = &mut *self.0.get();
+            state.used += layout.size();
+            let Some(class) = class(layout) else { return System.alloc(layout) };
             let block = state.free[class];
             if !block.is_null() {
                 state.free[class] = *block.cast::<*mut u8>();
@@ -53,8 +63,9 @@ unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe {
-            let Some(class) = class(layout) else { return System.dealloc(ptr, layout) };
             let state = &mut *self.0.get();
+            state.used -= layout.size();
+            let Some(class) = class(layout) else { return System.dealloc(ptr, layout) };
             *ptr.cast::<*mut u8>() = state.free[class];
             state.free[class] = ptr;
         }
@@ -64,8 +75,16 @@ unsafe impl GlobalAlloc for Allocator {
         unsafe {
             let new = Layout::from_size_align_unchecked(size, layout.align());
             match (class(layout), class(new)) {
-                (None, None) => return System.realloc(ptr, layout, size),
-                (a, b) if a == b => return ptr,
+                (None, None) => {
+                    let state = &mut *self.0.get();
+                    state.used = state.used - layout.size() + size;
+                    return System.realloc(ptr, layout, size);
+                }
+                (a, b) if a == b => {
+                    let state = &mut *self.0.get();
+                    state.used = state.used - layout.size() + size;
+                    return ptr;
+                }
                 _ => {}
             }
             let target = self.alloc(new);
