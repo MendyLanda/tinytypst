@@ -16,7 +16,35 @@ Serve `dist/` as it is, with compression (brotli or gzip) also for `.wasm`,
 `dist/worker.js` is one. See `js/index.d.ts` for the whole interface and `demo/`
 for an editor with live preview.
 
-SIZES
+## Compared to typst.ts
+
+With typst.ts 0.8.0-rc4, which has the same version of Typst:
+
+| Compiler and renderer | Raw | gzip | brotli |
+| --- | --- | --- | --- |
+| tinytypst | 9.6 MB | 3.7 MB | 2.6 MB |
+| typst.ts | 31.4 MB | 11.5 MB | 8.0 MB |
+
+Both need fonts in addition; a document with headings and math loads 1.2 MB of
+them here. typst.ts can also export PDFs and has functions for editors, which
+is a part of the difference.
+
+| Median of 3 runs, in ms | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Start | 16 / 73 | 90 / 289 | 8 / 64 |
+| First render, 1 page | 71 / 101 | 18 / 18 | 53 / 60 |
+| First render, 10 pages | 616 / 670 | 517 / 619 | 539 / 663 |
+| First render, 216 pages | 1989 / 2268 | 2295 / 2662 | 1918 / 2259 |
+| After an edit, 10 pages | 39 / 81 | 44 / 86 | 41 / 88 |
+| After an edit, 216 pages | 315 / 446 | 393 / 545 | 305 / 423 |
+
+Each cell is tinytypst / typst.ts, including rendering all pages to one SVG,
+with everything already downloaded. Other programs were running on the machine,
+so small differences don't mean much. To repeat this, run `node bench/run.js`
+with `BASELINE_DIR` set to a directory with typst.ts in `node_modules`. The SVGs
+are larger than those of typst.ts (46 MB instead of 26 MB for the 216 pages),
+because they are exactly those of Typst. Render only visible pages if that
+matters.
 
 ## How it stays small
 
