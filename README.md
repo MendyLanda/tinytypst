@@ -27,8 +27,8 @@ brotli:
 
 | | tinytypst | typst.ts |
 | --- | --- | --- |
-| Before the first render | 1.13 MB | 7.99 MB |
-| Later, in the background | 1.60 MB | |
+| Before the first render | 1.34 MB | 7.99 MB |
+| Later, in the background | 1.40 MB | |
 | When exporting a PDF | 0.21 MB, rarely another 0.30 MB | (included) |
 | Fonts for text, headings, and math | 0.51 MB | 1.16 MB (complete files) |
 
@@ -71,7 +71,7 @@ compiles again. Common needs are predicted from the source to avoid that.
 The compiler and PDF export are linked as one module, which `scripts/split.js`
 takes apart. Because the linker says what refers to what, it knows which code and
 constants only PDF export needs. What is common is decided by a profile of the
-documents in `bench/profile`. The modules share memory and are always added in the
+documents in `bench/profile`, which has a list of everyday features. The modules share memory and are always added in the
 same order: `deferred.wasm`, `pdf.wasm`, `pdf-rare.wasm`.
 
 Calling code that isn't there yet is a trap. When compiling, the instance is then
@@ -106,6 +106,12 @@ node test/device.js              # Serves a page that tests and measures on a ph
 Not covered, because this package doesn't have it: PNG export and the output of
 multi-file bundles. 38 tests are only about bundles; for these, only
 evaluation is checked.
+
+A missing function is a trap, but a missing constant would be read as zeros. To
+check that this doesn't happen, `node test/node.js --isolated` starts a new
+instance with just the main module for each document. For a stricter check, run
+`SPLIT_POISON=1 node scripts/split.js <linked suite engine> <dir>` to have garbage
+instead of zeros, and set `ENGINE_DIR` to that directory.
 
 ## Building
 
