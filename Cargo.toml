@@ -14,9 +14,12 @@ typst-svg = { path = "vendor/typst/crates/typst-svg" }
 typst-utils = { path = "vendor/typst/crates/typst-utils" }
 
 [patch.crates-io]
+crc32fast = { path = "vendor/crates-io/crc32fast" }
+fancy-regex = { path = "vendor/crates-io/fancy-regex" }
 hypher = { path = "vendor/crates-io/hypher" }
 hayagriva = { path = "vendor/crates-io/hayagriva" }
 moxcms = { path = "vendor/crates-io/moxcms" }
+regex-syntax = { path = "vendor/crates-io/regex-syntax" }
 ttf-parser = { path = "vendor/crates-io/ttf-parser" }
 wasmi = { path = "crates/wasmi-shim" }
 

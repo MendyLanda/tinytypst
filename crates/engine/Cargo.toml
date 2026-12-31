@@ -27,3 +27,5 @@ comemo = "0.5.1"
 pxfm = "0.1.24"
 serde = "1"
 ttf-parser = "0.25.0"
+# Without this, its tables for formatting numbers are larger.
+ryu = { version = "1", features = ["small"] }

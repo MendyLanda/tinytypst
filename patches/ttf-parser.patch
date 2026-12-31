@@ -936,12 +936,13 @@
 Binary files pristine/ttf-parser-0.25.1/examples/wasm/TTC.ttc and crates-io/ttf-parser/examples/wasm/TTC.ttc differ
 --- x/src/tables/cff/cff1.rs
 +++ x/src/tables/cff/cff1.rs
-@@ -420,6 +420,11 @@
+@@ -420,6 +420,12 @@
      depth: u8,
      p: &mut CharStringParser,
  ) -> Result<(), CFFError> {
-+    // Zero is not a valid operator. Partial fonts have it for left out glyphs.
-+    if char_string.first() == Some(&0) {
++    // Glyphs and subroutines that partial fonts leave out are empty or start with
++    // zero. Neither is valid otherwise.
++    if matches!(char_string.first(), None | Some(&0)) {
 +        tinyres::missing_outline(char_string);
 +    }
 +

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 typst=v0.15.1
-crates="hypher-0.1.5 hayagriva-0.10.1 moxcms-0.8.1 two-face-0.4.3 ttf-parser-0.25.1"
+crates="hypher-0.1.5 hayagriva-0.10.1 moxcms-0.8.1 two-face-0.4.3 ttf-parser-0.25.1 crc32fast-1.5.0 fancy-regex-0.16.2 regex-syntax-0.8.5 lipsum-0.9.1"
 
 [ ! -e vendor ] || { echo "vendor/ already exists; remove it to start over"; exit 1; }
 mkdir -p vendor/crates-io vendor/pristine

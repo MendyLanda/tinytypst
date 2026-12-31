@@ -69,6 +69,7 @@ export function predictResources(source) {
   add(/\$/.test(source), alphabets ? 'font/NewCMMath-Book.more.otf' : 'font/NewCMMath-Book.core.otf');
   add(raw, 'font/DejaVuSansMono.core.ttf');
   add(/```(?!typ[cm]?\b)\w|\blang:\s*"(?!typ[cm]?")\w{3,}"|\braw\([^)]*lang:/.test(source), 'syntaxes');
+  add(/\blorem\(/.test(source), 'lorem');
   const lang = /\blang:\s*"([a-z]{2})"/.exec(source)?.[1] ?? 'en';
   add(/\bjustify:\s*true|\bhyphenate:\s*true/.test(source) && HYPHENATED.has(lang), `hyph/${lang}`);
   if (/\bbibliography\(/.test(source)) {
